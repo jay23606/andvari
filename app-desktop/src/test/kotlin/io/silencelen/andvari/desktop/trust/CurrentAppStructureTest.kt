@@ -75,7 +75,7 @@ class CurrentAppStructureTest {
         for (p in SignedInPage.entries) assertTrue(pageTitle(p).gloss.isNotEmpty())
         // The current app's toolbar order: import, sharing, trash, (health), settings, (console), sync, lock.
         val bar = shell.substringAfter("private fun SignedInTopBar(").substringBefore("/** A toolbar icon")
-        val order = listOf("Icons.Default.FileUpload", "Icons.Default.Group", "Icons.Default.Delete", "Icons.Default.HealthAndSafety",
+        val order = listOf("Icons.Default.FileUpload", "Icons.Default.Group", "Icons.Default.Delete", "Icons.Default.VerifiedUser",
             "Icons.Default.Settings", "Icons.Default.AdminPanelSettings", "Icons.Default.Refresh", "Icons.Default.Lock")
         val at = order.map { bar.indexOf(it) }
         assertTrue(at.all { it >= 0 } && at == at.sorted(), "toolbar order: $at")

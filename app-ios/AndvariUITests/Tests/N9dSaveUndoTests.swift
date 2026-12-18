@@ -14,6 +14,11 @@ final class N9dSaveUndoTests: UITestCase {
     /// holds the new password and an earlier version holds the one before; the login's undo press takes the group's line
     /// away and puts the password from before back in the login.
     func test01_AChangedPasswordSavedFromSafariOutlivesALockAndARelaunchAndItsUndoPutsTheOldOneBack() throws {
+        // The heaviest test here: three launches of the app and a lock, each followed by an unlock; a walk through the
+        // app's settings; a save through Safari's sheet; and the login's page opened three times, each by a search and
+        // with the password's ask answered. Every wait in it ends on what it waits for, yet on a slow simulator its
+        // steps alone come close to the ten minutes XCTest allows by default, so it is given fifteen.
+        executionTimeAllowance = 900
         if !systemAtLeast(26, 2) {
             try skip("The save request (SupportsSavePasswordCredentials) needs iOS 26.2; this simulator runs \(systemVersion.major).\(systemVersion.minor).")
         }

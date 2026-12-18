@@ -25,7 +25,8 @@ enum class IphoneHealthTab {
  * nothing is busy, no scan runs and no check of the press waits for its answer; Check again
  * ([IphoneActions.refreshHealth]), enabled only while nothing is busy; the page's three tabs ([tabRows]); and under them
  * only the chosen part, with no title of its own, as Android draws its tabs: the logins with a password, in the view's
- * order, each its name as the vault's list shows it and its line ([passwordLine]), none a press; or the copies
+ * order, each one entry with its name as the vault's list shows it and its line ([passwordLine]) as its second line,
+ * none a press; or the copies
  * ([duplicateRows]); or the logins by when they were last checked ([checkedRows]).
  */
 internal object IphoneHealthRows {
@@ -111,10 +112,11 @@ internal object IphoneHealthRows {
         }
         h.scan?.let { rows += IphoneRow.Line(SCAN, IphoneText.ph(IphonePlaceholder.HEALTH_CHECKING, it.done.toString(), it.total.toString()), IphoneLineLook.PLAIN) }
         val checkable = free && h.scan == null && !actions.healthBreachesRuns
-        rows += form.press(CHECK_BREACHES, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_CHECK_BREACHES), null, IphonePressStyle.SECOND, checkable, false, emptyList()) { _, run ->
+        // The page's one main press; Check again under it is a quiet row that acts where it stands.
+        rows += form.press(CHECK_BREACHES, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_CHECK_BREACHES), null, IphonePressStyle.MAIN, checkable, false, emptyList()) { _, run ->
             actions.checkBreaches { run.done() }
         }
-        rows += form.press(REFRESH, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_REFRESH), null, IphonePressStyle.SECOND, free, false, emptyList()) { _, run ->
+        rows += form.press(REFRESH, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_REFRESH), null, IphonePressStyle.QUIET, free, false, emptyList()) { _, run ->
             actions.refreshHealth()
             run.done()
         }
@@ -122,9 +124,11 @@ internal object IphoneHealthRows {
         rows += tabRows(form, tab, actions)
         when (tab) {
             IphoneHealthTab.PASSWORDS -> {
+                // Each login is one entry of a row of its own that only says what it says: its name, and its line as
+                // its second line.
                 for (p in h.passwords) {
-                    rows += IphoneRow.Line("$LOGIN.${p.itemId}", IphoneText.Plain(ItemText.label(p.name)), IphoneLineLook.PLAIN)
-                    rows += IphoneRow.Line("$LOGIN.${p.itemId}.line", IphoneText.Plain(passwordLine(p)), IphoneLineLook.QUIET)
+                    val at = "$LOGIN.${p.itemId}"
+                    rows += form.many(at, listOf(form.shownEntry(at, p.itemId, IphoneText.Plain(ItemText.label(p.name)), IphoneText.Plain(passwordLine(p)))))
                 }
             }
             IphoneHealthTab.DUPLICATES -> rows += duplicateRows(form, h, writable, actions)

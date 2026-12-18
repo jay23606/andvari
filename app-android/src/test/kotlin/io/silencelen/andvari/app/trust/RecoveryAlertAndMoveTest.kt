@@ -220,15 +220,15 @@ class RecoveryAlertAndMoveTest {
     fun theOverlayUnlocksTheFastWayWhereTheAppInterfaceOffersIt() = runBlocking<Unit> {
         val fake = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.LOCKED)
         val api = Fast(fake)
-        assertEquals(VaultUnlockResult.DONE, overlayUnlock(api, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD))
+        assertEquals(VaultUnlockResult.DONE, overlayUnlock(api, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD, null))
         assertEquals(1, api.fast, "the quiet re-key is put off: the overlay must be fast")
         assertEquals(AppPhase.UNLOCKED, fake.snapshot.phase)
 
         // Without it (the fake), the plain unlock.
         val plain = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.LOCKED)
-        assertEquals(VaultUnlockResult.DONE, overlayUnlock(plain, assertNotNull(plain.snapshot.locked), FakeScenes.PASSWORD))
+        assertEquals(VaultUnlockResult.DONE, overlayUnlock(plain, assertNotNull(plain.snapshot.locked), FakeScenes.PASSWORD, null))
         val overlay = File("src/main/kotlin/io/silencelen/andvari/app/autofill/AutofillUnlockActivity.kt").readText()
-        assertTrue(overlay.contains("overlayUnlock(model.api, locked, password)"))
+        assertTrue(overlay.contains("overlayUnlock(model.api, locked, password, requester = fillRequester(form))"))
         assertFalse(overlay.contains("model.api.unlock(locked, password)"))
     }
 }

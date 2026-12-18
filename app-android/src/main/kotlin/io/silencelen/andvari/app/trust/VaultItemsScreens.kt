@@ -88,7 +88,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -184,9 +183,25 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
         }
     }
     ActiveBackHandler(model, enabled = page != null) { closePage() }
+    // An open editor and an open item are pages too, with the page bar, exactly while the body below draws them: the
+    // editor's title is the one it always had, the item's is its name.
+    val drawnOver = health != null || deleted != null || trash != null ||
+        (history != null && (detail == null || detail.itemId != history.itemId))
+    val editorOnShow = if (drawnOver) null else e
+    val itemOnShow = if (drawnOver || e != null) null else detail
+    // The bar's back arrow over an open editor is the editor's Cancel, handed in by the editor as it is drawn; until
+    // then it closes the editor. One for each editor that opens, as its draft is.
+    val editorCancel = remember(opening, e) { EditorCancel { editing = null } }
     // The current app's structure: one top bar over every vault screen, the floating Add button over the list only.
     Scaffold(
-        topBar = { if (page != null) PageTopBar(subPageTitle(page), closePage) else VaultTopBar(bar, working = state.busy) },
+        topBar = {
+            when {
+                page != null -> PageTopBar(subPageTitle(page), closePage)
+                editorOnShow != null -> PageTopBar(itemEditorTitle(editorOnShow.itemId, editorOnShow.kind)) { editorCancel.press() }
+                itemOnShow != null -> PageTopBar(UiText.Plain(itemOnShow.name)) { open = null }
+                else -> VaultTopBar(bar, working = state.busy)
+            }
+        },
         floatingActionButton = { if (onList && canSave(state)) AddButton(EDITOR_KINDS, offered = !offerSaving) { if (!offerSaving) editing = Editing(it, null) } },
         contentWindowInsets = WindowInsets(0),
     ) { pad ->
@@ -250,7 +265,7 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
                         // An item's history is part of its detail, as the current app's "Version history"; one opened
                         // without its item on show is drawn on its own.
                         history != null && (detail == null || detail.itemId != history.itemId) -> HistoryView(model, c, state, history)
-                        e != null -> ItemEditor(model, c, opening, state, e.kind, e.itemId, e.itemId?.let { c.itemDetail(it) }, e.generated, e.failure, checkNotNull(draft), { e.offerLanded }) { editing = null }
+                        e != null -> ItemEditor(model, c, opening, state, e.kind, e.itemId, e.itemId?.let { c.itemDetail(it) }, e.generated, e.failure, checkNotNull(draft), editorCancel, { e.offerLanded }) { editing = null }
                         // Edit opens the item's editor as it is stored; never while the offer's save runs.
                         detail != null -> ItemDetailView(model, c, state, detail, history, editOffered = !offerSaving, onEdit = {
                             if (!offerSaving) editing = Editing(detail.type, detail.itemId)
@@ -973,7 +988,13 @@ internal val EDITOR_KINDS = listOf("login", "card", "note")
 
 /** The editing screen's title: "Edit login", "Edit note", "Edit card" for an item that exists; a new item keeps its own line. */
 internal fun itemEditorTitle(itemId: String?, kind: String): UiText =
-    if (itemId == null) UiText.ph(Placeholder.ITEM_NEW, kindWords(kind).shown()) else UiText.ph(Placeholder.ITEM_EDIT, kind)
+    if (itemId == null) UiText.ph(Placeholder.ITEM_NEW, kind) else UiText.ph(Placeholder.ITEM_EDIT, kind)
+
+/**
+ * What the page bar's back arrow does over an open editor: the editor's Cancel, which the editor hands in as it is
+ * drawn. Until it does (an editor that could not open), the arrow closes the editor.
+ */
+internal class EditorCancel(var press: () -> Unit)
 
 /** Anything can be saved at all: the server is not stopped on this device. */
 internal fun canSave(state: ContentState): Boolean = !state.serverStopped && state.sync != VaultSyncState.STOPPED
@@ -1010,7 +1031,7 @@ internal fun ChoiceLines(lines: List<String>, modifier: Modifier = Modifier, nam
 @Composable
 private fun ItemEditor(
     model: TrustModel, c: VaultContent, opening: Any, state: ContentState, kind: String, itemId: String?, found: ItemDetail?,
-    generated: String?, failure: String?, draft: EditorDraft, offerLanded: () -> Boolean, onClose: () -> Unit,
+    generated: String?, failure: String?, draft: EditorDraft, barCancel: EditorCancel, offerLanded: () -> Boolean, onClose: () -> Unit,
 ) {
     // The editor closes after a Save that was kept or a Discard: it holds no unsaved work then.
     val onDone: () -> Unit = {
@@ -1102,10 +1123,12 @@ private fun ItemEditor(
     val filesChanged = draftNow != null && (draftNow.added.isNotEmpty() || draftNow.kept.size != (d?.attachments?.size ?: 0))
     val unsaved = filesChanged || listOf(name, username, password, uri, notes, totp, holder, number, expMonth, expYear, code, postal) != start
     var confirmDiscard by remember(opening, key) { draft.confirmDiscard }
+    // The page bar's back arrow is this editor's Cancel: it asks, as Cancel always did, typed or not.
+    barCancel.press = { confirmDiscard = true }
     // Generate over a password already typed asks first, as the current app does: one more tap replaces it.
     var confirmGenerate by remember(opening, key) { draft.confirmGenerate }
 
-    // The current app's editor: Cancel at the top and Back both ask before typed work is thrown away.
+    // The current app's editor: Cancel (the page bar's back arrow) and Back both ask before typed work is thrown away.
     ActiveBackHandler(model) { confirmDiscard = true }
     if (confirmDiscard) {
         AlertDialog(
@@ -1116,11 +1139,9 @@ private fun ItemEditor(
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Say(Placeholder.ITEM_KEEP_EDITING) } },
         )
     }
-    // An editor opened by vault health's offer of a new password, whose save failed: why it opened, first, above Cancel.
+    // An editor opened by vault health's offer of a new password, whose save failed: why it opened, first.
     failure?.let { OfferFailedLine(it) }
-    // Then the title large, the vault a new item goes to, the fields, and Save as the main button.
-    TextButton(onClick = { confirmDiscard = true }) { Text(UiText.ph(Placeholder.ITEM_CANCEL).shown()) }
-    Say(itemEditorTitle(itemId, kind), style = MaterialTheme.typography.headlineMedium)
+    // Then the vault a new item goes to, the fields, and Save as the main button (the title is in the page bar).
     Spacer(Modifier.height(8.dp))
     // No vault is offered for a new item while the copy is being removed: "New" stays, and the removal's line says why
     // (a save meanwhile is refused, and its answer says so).
@@ -1494,13 +1515,9 @@ private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentSta
     val clearSeconds = maxOf(1, (model.clipboardClearMs() / 1000).toInt())
     fun copy(label: String, value: String) = copyToClipboard(context, label, value, clearSeconds)
 
-    // The current app's detail: the way back, the name large, a line with its kind and vault, then one row per field
-    // with its label above, its value, and Show and Copy beside it; a copy says so under its row for a moment.
-    TextButton(onClick = onBack) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
-        Text(" " + UiText.ph(Placeholder.ITEM_BACK).shown())
-    }
-    Text(d.name, style = MaterialTheme.typography.headlineMedium)
+    // The current app's detail, under the page bar that holds the way back and the name: a line with its kind and
+    // vault, then one row per field with its label above, its value, and Show and Copy beside it; a copy says so under
+    // its row for a moment.
     val kindParts = listOfNotNull(kindWords(d.type).shown(), d.card?.summary, c.vaultName(d.vaultId)) +
         listOfNotNull(UiText.ph(Placeholder.ITEM_VIEW_ONLY).shown().takeIf { !d.editable })
     Text(

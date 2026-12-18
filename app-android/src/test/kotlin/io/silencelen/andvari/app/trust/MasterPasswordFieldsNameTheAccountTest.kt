@@ -11,9 +11,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Design §4.4: every master-password field names the account, the server's name and its
- * address. This walks every screen of the new path that holds a master-password field and fails if one does not show
- * the three: the signed-in screens through [MasterPasswordField], the signed-out ones through their own titles.
+ * Design section 4.4: every master-password field names the account and the server's full address, and no server name. This
+ * walks every screen of the new path that holds a master-password field and fails if one does not name them: the
+ * signed-in screens through [MasterPasswordField], the signed-out ones through their own two quiet lines.
  */
 class MasterPasswordFieldsNameTheAccountTest {
     private val dir = File("src/main/kotlin/io/silencelen/andvari/app/trust")
@@ -35,14 +35,14 @@ class MasterPasswordFieldsNameTheAccountTest {
 
     /** How each signed-out screen names the account and the server above its field. */
     private val entryTitles = mapOf(
-        "AccountScreens.kt:LockScreen" to "PasswordStepTitle(lockTitle(locked), locked.prompt.instance)",
-        "AccountEntryScreens.kt:SignInScreen" to "Title(signInTitle(screen, email))",
-        "LinkAndRecoveryScreens.kt:LinkDevicePasswordScreen" to "PasswordStepTitle(screen.prompt.title?.let { UiText.of(it) }, screen.prompt.instance)",
-        "KitScreens.kt:KitNotMade" to "fillCopy(CopyKey.MASTER_PASSWORD_FOR, kit.email, kit.instance.name, kit.instance.origin)",
+        "AccountScreens.kt:LockScreen" to "TwoQuietLines(lockNaming(locked))",
+        "AccountEntryScreens.kt:SignInScreen" to "TwoQuietLines(signInNaming(screen, email))",
+        "LinkAndRecoveryScreens.kt:LinkDevicePasswordScreen" to "TwoQuietLines(promptNaming(screen.prompt))",
+        "KitScreens.kt:KitNotMade" to "val kitLines = naming(kit.email, kit.instance)\n    TwoQuietLines(kitLines)",
     )
 
     @Test
-    fun everyScreenWithAMasterPasswordFieldNamesTheAccountTheServerAndItsAddress() {
+    fun everyScreenWithAMasterPasswordFieldNamesTheAccountAndTheServersAddress() {
         val withField = functions().filterValues { it.contains("Placeholder.PASSWORD_FIELD") || it.contains("MasterPasswordField(s, ") }
         val screens = withField.keys - "TrustUi.kt:MasterPasswordField"
         // The screens the rule names are among them.
@@ -61,23 +61,24 @@ class MasterPasswordFieldsNameTheAccountTest {
             }
         }
         val field = functions().getValue("TrustUi.kt:MasterPasswordField")
-        assertTrue(field.contains("masterPasswordLine(s.account?.email, s.instance?.label)?.let { Say(it"))
+        assertTrue(field.contains("val lines = namingLines(s.account?.email, s.instance?.label)\n    lines?.let { TwoQuietLines(it) }"))
     }
 
     @Test
-    fun theLineHoldsTheAccountTheServersNameAndItsAddress() {
+    fun theLinesHoldTheAccountAndTheServersFullAddressAndNoName() {
         val api = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.VAULTS)
         val account = assertNotNull(api.snapshot.account)
         val label = assertNotNull(api.snapshot.instance).label
-        val line = assertNotNull(masterPasswordLine(account.email, label)).shown()
-        assertEquals("Master password for ${account.email} on ${label.name} (${label.origin})", line)
+        val lines = assertNotNull(namingLines(account.email, label))
+        assertEquals(listOf(account.email, label.origin), listOf(lines.account, lines.origin), "exactly the email and the full origin, no name")
+        assertEquals(listOf("Account, ${account.email}", "Server, ${label.origin}"), listOf(lines.spokenAccount, lines.spokenServer))
         assertTrue(label.origin.isNotEmpty())
-        assertNull(masterPasswordLine(null, label))
-        assertNull(masterPasswordLine(account.email, null))
+        assertEquals(label.origin, assertNotNull(namingLines(null, label)).origin)
+        assertNull(namingLines(account.email, null))
 
         val locked = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.LOCKED)
-        val title = lockTitle(assertNotNull(locked.snapshot.locked)).shown()
+        val lock = lockNaming(assertNotNull(locked.snapshot.locked))
         val l = assertNotNull(locked.snapshot.locked).prompt
-        assertTrue(title.contains(assertNotNull(l.email)) && title.contains(l.instance.name) && title.contains(l.instance.origin), title)
+        assertEquals(listOf(assertNotNull(l.email), l.instance.origin), listOf(lock.account, lock.origin))
     }
 }

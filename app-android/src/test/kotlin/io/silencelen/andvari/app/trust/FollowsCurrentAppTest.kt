@@ -104,7 +104,7 @@ class FollowsCurrentAppTest {
     fun theEditorFollowsTheCurrentApp() {
         val editor = body(src("VaultItemsScreens.kt"), "private fun ItemEditor(")
         assertTrue("ActiveBackHandler(model) { confirmDiscard = true }" in editor, "Back asks before throwing typed work away")
-        assertTrue("TextButton(onClick = { confirmDiscard = true }) { Text(UiText.ph(Placeholder.ITEM_CANCEL)" in editor, "so does Cancel")
+        assertTrue("barCancel.press = { confirmDiscard = true }" in editor, "so does Cancel, the page bar's back arrow")
         assertTrue("onClick = onDone) { Text(UiText.ph(Placeholder.ITEM_BACK)" !in editor, "no way out without asking")
         assertTrue(editor.indexOf("Placeholder.ITEM_VAULT") < editor.indexOf("Placeholder.ITEM_NAME"), "the vault picker comes first")
         assertTrue("Icons.Default.Refresh" in editor && "confirmGenerate = true" in editor, "Generate has its icon and asks over a typed password")

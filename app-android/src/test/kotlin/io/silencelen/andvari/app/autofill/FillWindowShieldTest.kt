@@ -16,12 +16,12 @@ import kotlin.test.assertTrue
  *   card's words and leave the button bare).
  */
 class FillWindowShieldTest {
-    /** The value gate shows no window and finishes before it is drawn; [theValueGateShowsNoWindowAndOnlyAndvariStartsIt] pins that. */
-    private val windowlessGate = "io.silencelen.andvari.app.autofill.FillValueGateActivity"
+    /** The value gate: the fill window that picks a login or a card through FillOnePick and draws the fill ask when one is due; it takes every shield below, and [theValueGateShowsOnlyTheFillAskAndOnlyAndvariStartsIt] pins its entry and its one drawing. */
+    private val valueGate = "io.silencelen.andvari.app.autofill.FillValueGateActivity"
 
     /** The autofill windows, from the one list of windows that are not andvari's own. */
     private val declared = InProcessOverlays.OVERLAY_ACTIVITIES
-        .filter { it.startsWith("io.silencelen.andvari.app.autofill.") && it != windowlessGate }
+        .filter { it.startsWith("io.silencelen.andvari.app.autofill.") }
         .map { it.substringAfterLast('.') }
 
     /** The retired save card finishes before it draws anything (OLD_SAVE_CONFIRM_RETIRED); only its declaration is checked. */
@@ -77,6 +77,7 @@ class FillWindowShieldTest {
         assertTrue(style.contains("<item name=\"android:windowIsTranslucent\">false</item>"))
         assertTrue(style.contains("<item name=\"android:windowIsFloating\">false</item>"))
         assertTrue(style.contains("<item name=\"android:backgroundDimEnabled\">false</item>"))
+        assertTrue(style.contains("<item name=\"android:windowDisablePreview\">true</item>"), "no starting window is drawn for a fill window")
         assertFalse(style.contains("windowBackground"), "it keeps Theme.Andvari's solid background, light and dark")
         assertTrue(themes.contains("<item name=\"android:windowBackground\">#FBF8F1</item>"))
         assertTrue(File("src/main/res/values-night/themes.xml").readText().contains("<item name=\"android:windowBackground\">#14120E</item>"))
@@ -87,19 +88,27 @@ class FillWindowShieldTest {
     }
 
     @Test
-    fun theValueGateShowsNoWindowAndOnlyAndvariStartsIt() {
-        assertTrue(windowlessGate in InProcessOverlays.OVERLAY_ACTIVITIES, "the exempt name is a real entry of the one list")
+    fun theValueGateShowsOnlyTheFillAskAndOnlyAndvariStartsIt() {
+        assertTrue(valueGate in InProcessOverlays.OVERLAY_ACTIVITIES, "the gate is a real entry of the one list")
         val manifest = File("src/main/AndroidManifest.xml").readText()
-        val entry = manifest.substringAfter("android:name=\"$windowlessGate\"", "").substringBefore(">")
+        val entry = manifest.substringAfter("android:name=\"$valueGate\"", "").substringBefore(">")
         assertTrue(entry.trimEnd().endsWith("/"), "the gate has no intent filter: $entry")
-        assertTrue(entry.contains("android:theme=\"@android:style/Theme.NoDisplay\""), "the gate shows no window: $entry")
+        assertTrue(entry.contains("android:theme=\"@style/Theme.Andvari.FillWindow\""), "the gate is a fill window, as the other fill windows: $entry")
         assertTrue(entry.contains("android:exported=\"false\""), "only andvari can start the gate: $entry")
         assertTrue(entry.contains("android:noHistory=\"true\""), "the gate keeps no history: $entry")
         assertTrue(entry.contains("android:excludeFromRecents=\"true\""), "the gate stays out of recents: $entry")
-        val src = code("${windowlessGate.substringAfterLast('.')}.kt")
-        assertFalse(src.contains("setContent"), "the gate draws nothing")
+        assertTrue(
+            entry.contains("android:configChanges=\"orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|locale|fontScale\""),
+            "a fold or unfold mid-ask keeps the same gate and its ask: $entry",
+        )
+        val src = code("${valueGate.substringAfterLast('.')}.kt")
         val onCreate = src.substringAfter("override fun onCreate(").substringBefore("companion object")
-        assertTrue(onCreate.contains("finish()"), "the gate finishes in onCreate, before it is drawn")
+        // It draws the fill ask and nothing else, and only when the ask is due: a pick an unlock or a yes covers has its
+        // answer inside the pick, and the gate finishes in onCreate before anything is drawn.
+        val draws = onCreate.indexOf("setContent { AndvariTheme { Box(Modifier.fillMaxSize()) { ask.OnShow() } } }")
+        assertTrue(draws > 0 && Regex("setContent \\{").findAll(src).count() == 1, "the gate draws the fill ask and nothing else")
+        assertTrue(onCreate.indexOf("if (isFinishing) return") in 0 until draws, "a covered pick finishes before the gate draws")
+        assertTrue(onCreate.indexOf("finish(); return") in 0 until draws, "nothing to fill finishes before the gate draws")
     }
 
     private fun code(name: String): String = File("src/main/kotlin/io/silencelen/andvari/app/autofill/$name").readText()

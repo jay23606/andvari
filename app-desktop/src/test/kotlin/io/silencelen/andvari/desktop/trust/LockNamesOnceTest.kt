@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
-import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.EntryScreen
 import io.silencelen.andvari.core.app.fake.FakeScene
 import io.silencelen.andvari.core.app.fake.FakeScenes
@@ -28,32 +27,28 @@ import kotlin.test.assertTrue
 class LockNamesOnceTest {
     private fun src(name: String) = File("src/main/kotlin/io/silencelen/andvari/desktop/trust/$name").readText()
     private fun body(text: String, head: String) = text.substringAfter(head).substringBefore("\n}\n")
-    /** How often [part] stands as a whole word in [text] (the name "andvari" inside the origin's host does not count). */
-    private fun count(text: String, part: String) = Regex("(?<![\\w.])" + Regex.escape(part) + "(?![\\w.])").findAll(text).count()
 
     private fun model(scene: FakeScene) = FakeScenes.desktopAt(scene).let { api ->
         api to TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }).also { it.onSnapshot(api.snapshot) }
     }
 
     @Test
-    fun theLockScreenNamesTheServersNameAndItsAddressEachOnce() {
+    fun theLockScreenNamesTheAccountAndTheServersFullAddressOnly() {
         val (api, _) = model(FakeScene.LOCKED)
         val locked = assertNotNull(api.snapshot.locked)
         val instance = locked.prompt.instance
         assertTrue(instance.name.isNotEmpty() && instance.origin.isNotEmpty())
-        val shown = lockNameLines(locked).joinToString("\n") { it.shown() }
-        assertEquals(1, count(shown, instance.name), shown)
-        assertEquals(1, count(shown, instance.origin), shown)
-        assertEquals(1, count(shown, assertNotNull(locked.prompt.email)), shown)
-        // The design's own words (§4.4), whole.
-        assertEquals(CopyKey.MASTER_PASSWORD_FOR.english.replace("{0}", locked.prompt.email!!).replace("{1}", instance.name).replace("{2}", instance.origin), lockNameLines(locked).first().shown())
+        val lines = lockNaming(locked)
+        // The design's rule (section 4.4): the account's email and the server's full origin, each whole, and no server name.
+        assertEquals(listOf(assertNotNull(locked.prompt.email), instance.origin), listOf(lines.account, lines.origin))
+        assertEquals(listOf("Account, ${locked.prompt.email}", "Server, ${instance.origin}"), listOf(lines.spokenAccount, lines.spokenServer))
 
         // Nothing else on the screen names them: no instance block, no large title, the field's label says what to type.
         val lock = body(src("AccountScreens.kt"), "internal fun LockScreen(")
         assertFalse(lock.contains("InstanceName(") || lock.contains("lockTitle(") || lock.contains("titleLarge"), lock)
-        assertTrue(lock.indexOf("LockNameLine(locked)") in 0 until lock.indexOf("SecretField(UiText.ph(Placeholder.PASSWORD_FIELD)"))
-        val line = body(src("AccountScreens.kt"), "private fun LockNameLine(")
-        assertTrue(line.contains("onSurfaceVariant") && line.contains("bodyLarge") && line.contains("monospacedOrigin("), "the current app's quiet address line")
+        assertTrue(lock.indexOf("TwoQuietLines(lockNaming(locked))") in 0 until lock.indexOf("SecretField(UiText.ph(Placeholder.PASSWORD_FIELD)"))
+        val line = body(src("TrustUi.kt"), "internal fun TwoQuietLines(")
+        assertTrue(line.contains("onSurfaceVariant") && line.contains("bodyMedium") && line.contains("Person") && line.contains("Dns") && line.contains("monospacedOrigin("), "two quiet lines, each with its icon, the origin in the fixed-width face")
     }
 
     @Test
@@ -66,19 +61,16 @@ class LockNamesOnceTest {
     }
 
     @Test
-    fun thePasswordSignInNamesTheServerUntilAnAddressIsTypedThenTheAccountOnIt() {
+    fun thePasswordSignInNamesTheServersFullAddressAloneBeforeAndAfterAnAddressIsTyped() {
         val (api, _) = model(FakeScene.SIGN_IN)
         val screen = assertIs<EntryScreen.SignIn>(api.snapshot.entry)
-        assertNull(signInTitle(screen, ""))
-        val typed = assertNotNull(signInTitle(screen, "bo@example.com")).shown()
+        assertNull(signInNaming(screen, "").account)
+        val typed = signInNaming(screen, "bo@example.com")
         val instance = screen.prompt.instance
-        assertEquals(1, count(typed, instance.name), typed)
-        assertEquals(1, count(typed, instance.origin), typed)
+        assertEquals(listOf(null, instance.origin), listOf(typed.account, typed.origin), "the server's full address alone; the email is its own field")
         val signIn = body(src("AccountEntryScreens.kt"), "internal fun SignInScreen(")
         assertFalse(signIn.contains("InstanceName(") || signIn.contains("Title("), "named once, with no large title slot")
-        val naming = body(src("AccountEntryScreens.kt"), "private fun SignInNaming(")
-        assertTrue(naming.contains("if (line == null)") && naming.contains("instance.origin"), "the server named while nothing is typed")
-        assertEquals(52, SIGN_IN_TITLE_SLOT.value.toInt(), "two quiet lines, not three of the title")
+        assertTrue(signIn.contains("TwoQuietLines(signInNaming(screen, email))"), "the server's full address stands alone above the email field, before and after it is typed")
     }
 
     @Test

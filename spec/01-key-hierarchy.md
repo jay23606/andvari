@@ -710,7 +710,7 @@ one-time upgrade (§2) — only to:
 A pin that came only from a **link offer** or an **enrol link** is enough to *create* an account on
 that instance, never to sign in to an existing one: signing in through it shows the Trust Gate first,
 after which it is a password pin. Every screen that asks for an existing account's master password
-names the account and the instance: "Master password for *email* on *name* (*origin*)".
+names the server by the full origin this client holds (never the name the server gives itself) and, where it is known, the account by its email.
 
 The rule is one pure core function (`PasswordGate`), used by every native client and the CLI, with a
 TypeScript twin in the web client. The web client pins one origin only, the one that serves it, in the

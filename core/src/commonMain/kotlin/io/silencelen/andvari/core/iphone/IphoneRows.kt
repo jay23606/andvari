@@ -210,8 +210,11 @@ class IphoneRefresh internal constructor(private val form: IphoneForm, internal 
  * identifier, and keeps a typed text under it.
  */
 sealed class IphoneRow(val id: String) {
-    /** A heading; a screen reader hears it as one. */
-    class Title internal constructor(id: String, val text: IphoneText, val small: Boolean, val shrinkAtLargeType: Boolean) : IphoneRow(id)
+    /**
+     * A heading; a screen reader hears it as one. A [small] title is a section's header, drawn in capitals as the system
+     * draws one, unless [asWritten]: then its words are drawn as written, as a header that carries a name is.
+     */
+    class Title internal constructor(id: String, val text: IphoneText, val small: Boolean, val shrinkAtLargeType: Boolean, val asWritten: Boolean = false) : IphoneRow(id)
 
     /**
      * Words. A line that is also a count carries its [tile]; a view that draws tiles draws the tile and gives a screen

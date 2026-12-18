@@ -79,11 +79,10 @@ internal fun LinkDevicePasswordScreen(model: TrustModel, s: AppSnapshot, screen:
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     AuthColumn {
-        // The title names the account, the server and its address once (they were said twice,
-        // and at the largest font the password field fell below the first screen).
-        PasswordStepTitle(screen.prompt.title?.let { UiText.of(it) }, screen.prompt.instance)
+        // Whose vault and which server in two quiet lines above the field; the server's own name is not shown here.
+        TwoQuietLines(promptNaming(screen.prompt))
         if (!screen.codeNeeded) {
-            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password) { password = it }
+            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password, description = promptNaming(screen.prompt).fieldDescription) { password = it }
             Main(UiText.of(CopyKey.SERVER_SIGN_IN), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) {
                 val typed = password
                 model.run({ entry.submitLinkPassword(screen, typed) }) { password = "" }

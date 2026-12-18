@@ -107,7 +107,7 @@ class VaultPagesFollowCurrentAppTest {
     fun thePagesHaveTheirTitleAndTheWayBackInTheTopBarAndTheSystemBackToo() {
         val items = src("VaultItemsScreens.kt")
         val section = body(items, "internal fun VaultItemsSection(")
-        assertTrue("topBar = { if (page != null) PageTopBar(subPageTitle(page), closePage) else VaultTopBar(bar, working = state.busy) }" in section)
+        assertTrue("page != null -> PageTopBar(subPageTitle(page), closePage)" in section && "else -> VaultTopBar(bar, working = state.busy)" in section)
         assertTrue("ActiveBackHandler(model, enabled = page != null) { closePage() }" in section)
         // No second way back, and no second title, in the pages' bodies.
         assertFalse("c.closeTrash()" in body(items, "private fun TrashView("))
@@ -158,7 +158,7 @@ class VaultPagesFollowCurrentAppTest {
 
     @Test
     fun theLockScreenSaysWhatTheLastTryAnsweredAboveTheField() {
-        val lock = src("AccountScreens.kt").substringAfter("internal fun LockScreen(").substringBefore("internal fun lockTitle(")
+        val lock = src("AccountScreens.kt").substringAfter("internal fun LockScreen(").substringBefore("private fun submitUnlock(")
         val said = lock.indexOf("SaidHere(model, s)")
         val field = lock.indexOf("SecretField(")
         val unlock = lock.indexOf("Main(UiText.ph(Placeholder.UNLOCK_BUTTON)")

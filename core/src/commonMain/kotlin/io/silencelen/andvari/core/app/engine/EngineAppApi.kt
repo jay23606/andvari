@@ -213,7 +213,7 @@ fun dialingTransport(dialer: io.silencelen.andvari.core.client.net.Dialer): Wire
  * [EngineFlow], and the instance a snapshot shows is the one of the screen on show; with a session it is the
  * session's. What the last check of a chain found is kept per origin ([cardStatuses]).
  */
-open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.andvari.core.app.FastUnlock, io.silencelen.andvari.core.app.UnlockForFilling, io.silencelen.andvari.core.app.AskAgainApi, io.silencelen.andvari.core.app.AskKeyApi {
+open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.andvari.core.app.FastUnlock, io.silencelen.andvari.core.app.UnlockForFilling, io.silencelen.andvari.core.app.FillOnePick, io.silencelen.andvari.core.app.AskAgainApi, io.silencelen.andvari.core.app.AskKeyApi {
     internal val crypto: CryptoProvider get() = engine.crypto
     internal val takesSetupLinks: Boolean get() = this is io.silencelen.andvari.core.app.DesktopAppApi
 
@@ -2125,10 +2125,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * to say goes back when it closes, and the app's own next opening says it. What
      * `forFilling` changes in the password unlock (a kit left to the app) has nothing to change here: quick unlock opens
      * no account whose kit is not confirmed unless its server is stopped, where no kit is made either. As every fill
-     * unlock, it is the yes for the one fill it was started for ([fillOnePick]), and opens no grace.
+     * unlock, it is the yes for the one fill it was started for, bound to [requester] ([fillOnePick]), and opens no grace.
      */
-    override suspend fun quickUnlockForFilling(screen: LockedScreen): QuickUnlockResult =
-        quickUnlockNow(screen).also { if (it == QuickUnlockResult.DONE) ask.fillUnlocked() }
+    override suspend fun quickUnlockForFilling(screen: LockedScreen, requester: io.silencelen.andvari.core.app.FillRequester?): QuickUnlockResult =
+        quickUnlockNow(screen).also { if (it == QuickUnlockResult.DONE) ask.fillUnlocked(requester) }
 
     private suspend fun quickUnlockNow(screen: LockedScreen): QuickUnlockResult {
         if (phase != AppPhase.LOCKED || snapshot.locked !== screen) return QuickUnlockResult.STALE
@@ -2476,10 +2476,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * The surface that only fills shows none of what the opening says and reports no notice shown
      * ([io.silencelen.andvari.core.app.content.VaultContent.noticeShown]): what the content took to say goes back when it
      * closes, and the app's own next opening
-     * says it. It is the yes for the one fill it was started for ([fillOnePick]), and opens no grace.
+     * says it. It is the yes for the one fill it was started for, bound to [requester] ([fillOnePick]), and opens no grace.
      */
-    override suspend fun unlockForFilling(screen: LockedScreen, password: String): VaultUnlockResult =
-        unlockWith(screen, password, putOffReKey = true, forFilling = true).also { if (it == VaultUnlockResult.DONE) ask.fillUnlocked() }
+    override suspend fun unlockForFilling(screen: LockedScreen, password: String, requester: io.silencelen.andvari.core.app.FillRequester?): VaultUnlockResult =
+        unlockWith(screen, password, putOffReKey = true, forFilling = true).also { if (it == VaultUnlockResult.DONE) ask.fillUnlocked(requester) }
 
     /**
      * The vault was opened by [unlockForFilling] without the kit the account owes ([AccountSnapshot.kitDueAtOpening]);
@@ -2704,12 +2704,30 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         ask.requestPendingSavePassword(saveId, use, onResult)
 
     /**
-     * One pick of the login [itemId] for a fill on a phone, the road the value gate takes for that pick: the FILL ask where
-     * one is due, then the login's values, once ([EngineAsk.fillOnePick]). A fill unlock is the yes for the one fill it
-     * was started for.
+     * One pick of the login [itemId] for a fill from a fill unlock that named no requester: the FILL ask where one is due,
+     * then the login's values, once ([EngineAsk.fillOnePick]). Null binds only null: the one fill of an unlock that named
+     * a requester does not cover it.
      */
     internal fun fillOnePick(itemId: String, onResult: (io.silencelen.andvari.core.app.FillCredential?) -> Unit) =
         ask.fillOnePick(itemId, onResult)
+
+    /**
+     * One pick of the login [itemId] for a fill by [requester], the road a phone's fill windows take for that pick: the FILL
+     * ask where one is due, then the login's values, once ([EngineAsk.fillOnePick]). A fill unlock is the yes for the one
+     * fill it was started for, by the requester it named.
+     */
+    override fun fillOnePick(
+        itemId: String,
+        requester: io.silencelen.andvari.core.app.FillRequester,
+        onResult: (io.silencelen.andvari.core.app.FillCredential?) -> Unit,
+    ) = ask.fillOnePick(itemId, requester, onResult)
+
+    /** [fillOnePick] for the card [itemId]: the whole card, once, on the same terms ([EngineAsk.fillOneCardPick]). */
+    override fun fillOneCardPick(
+        itemId: String,
+        requester: io.silencelen.andvari.core.app.FillRequester,
+        onResult: (io.silencelen.andvari.core.client.CardData?) -> Unit,
+    ) = ask.fillOneCardPick(itemId, requester, onResult)
 
     override fun answerAskWithPassword(password: CharArray) = ask.answerWithPassword(password)
 

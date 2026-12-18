@@ -70,7 +70,7 @@ class ServerEndedScreensTest {
         assertIs<EntryScreen.FirstRun>(api.snapshot.entry)
         assertFalse(m.openedSignedOutByServer())
 
-        val lock = src("trust/AccountScreens.kt").substringAfter("internal fun LockScreen(").substringBefore("internal fun lockTitle(")
+        val lock = src("trust/AccountScreens.kt").substringAfter("internal fun LockScreen(").substringBefore("private fun submitUnlock(")
         // The server's end is said through lockEndLine, which says this phone's own end in its place where it is that.
         assertTrue(lock.contains("lockEndLine(locked, signOutWayOutStands(s))?.let { EndLine(it) }"))
         assertEquals(UiText.ph(Placeholder.SIGNED_OUT_BY_SERVER).shown(), assertNotNull(lockEndLine(again)).shown())

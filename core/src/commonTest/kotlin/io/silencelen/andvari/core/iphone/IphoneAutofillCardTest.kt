@@ -216,7 +216,7 @@ class IphoneAutofillCardTest {
 
     /** Attack: a press where the provider is on, none where it is off, or one that stays enabled while work runs. */
     @Test
-    fun onDrawsNoPressAndOffDrawsTheSecondPressEnabledOnlyWhileNothingIsBusy() {
+    fun onDrawsNoPressAndOffDrawsTheQuietRowEnabledOnlyWhileNothingIsBusy() {
         val b = Bed()
         b.open()
         b.m.autofillProviderIs(true)
@@ -227,7 +227,8 @@ class IphoneAutofillCardTest {
         assertEquals(IphonePlaceholder.AUTOFILL_OFF, b.stateOnShow())
         assertEquals(listOf(TITLE, LINE, OPEN), b.card(), "off: the press")
         val p = b.press(OPEN)
-        assertEquals(IphonePressStyle.SECOND, p.style)
+        assertEquals(IphonePressStyle.QUIET, p.style)
+        assertEquals("key", p.symbol, "led by its symbol")
         assertEquals(IphonePlaceholder.AUTOFILL_OPEN_SETTINGS, assertIs<IphoneText.Ph>(p.label, "label").placeholder)
         assertTrue(p.enabled, "free: enabled")
         assertFalse(p.busy, "not busy")

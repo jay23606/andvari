@@ -38,8 +38,8 @@ class CurrentEntryStructureTest {
         assertTrue(body(src("AccountEntryScreens.kt"), "internal fun SignInScreen(").contains("BrandHead()"))
         assertTrue(body(src("EntryScreens.kt"), "internal fun SignInChoiceScreen(").contains("WindowHead(UiText.of(CopyKey.FIRST_SIGN_IN))"))
         val lock = body(src("AccountScreens.kt"), "internal fun LockScreen(")
-        assertTrue(lock.contains("LockNameLine(locked)") && !lock.contains("InstanceName("))
-        assertTrue(body(src("AccountScreens.kt"), "private fun LockNameLine(").contains("textAlign = TextAlign.Center"))
+        assertTrue(lock.contains("TwoQuietLines(lockNaming(locked))") && !lock.contains("InstanceName("))
+        assertTrue(body(src("TrustUi.kt"), "internal fun TwoQuietLines(").contains("textAlign = TextAlign.Center"))
     }
 
     @Test

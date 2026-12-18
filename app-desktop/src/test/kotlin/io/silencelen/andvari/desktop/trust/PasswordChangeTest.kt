@@ -112,6 +112,6 @@ class PasswordChangeTest {
             .substringAfter("internal fun ChangePasswordSection(").substringBefore("\n}\n")
         assertTrue(section.contains("runSaying({ settings.changeMasterPassword(c, r) }, { passwordChangeLine(it, model.api.retryAfterSeconds()) })"))
         assertTrue(section.contains("for (p in if (previousOpensHere) PASSWORD_CHANGED_PREVIOUS_OPENS_LINES else PASSWORD_CHANGED_LINES) Say(p)") && section.contains("changed = true"))
-        assertTrue(section.contains("CopyKey.MASTER_PASSWORD_FOR"), "the account and the instance are named")
+        assertTrue(section.contains("namingLines(account.email, s.instance?.label)?.let { TwoQuietLines(it) }"), "the account and the server's address are named")
     }
 }

@@ -190,7 +190,7 @@ class WrongPasswordLineHeardOnceTest {
             // What the field holds after the wrong answer is as before: it is emptied for the next try.
             assertEquals("", s.w.field().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty(), "the field is emptied, as before")
             // The line is still the field's description, word for word.
-            assertEquals(listOf(s.line), s.w.field().config.getOrNull(SemanticsProperties.ContentDescription))
+            assertEquals(listOf(s.line, lockNaming(assertNotNull(s.api.snapshot.locked)).described), s.w.field().config.getOrNull(SemanticsProperties.ContentDescription))
             // A redraw does not take the focus again.
             s.m.onSnapshot(s.api.snapshot)
             s.w.frames()

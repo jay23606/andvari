@@ -43,8 +43,15 @@ async function waitingCopy(server: FakeSyncServer): Promise<Browser> {
 async function policyForbidsCopies(alice: Browser) {
   const mayWrite = policyWipeQuestion(null, ALICE);
   const send = senderForCopy({ getTokens: () => ({}), boundUserId: ALICE }, wireOf(alice) as never, ALICE, mayWrite);
-  return applyOrgOfflineCachePolicy(false, ALICE, { send, server: "srv", mayWrite }, { deleteWaitMs: 50 });
+  return applyOrgOfflineCachePolicy(false, ALICE, { send, server: "srv", mayWrite }, { deleteWaitMs: UNTIL_ANSWERED });
 }
+
+/**
+ * How long a wipe here waits for the browser's answer to its deletion: longer than any test runs (the longest delay a
+ * timer takes), so the answer itself (deleted, or refused) ends the wait and a slow run never reads as a deletion held
+ * up by an open connection. No deletion in this file is held up: each copy's connections give way or are closed.
+ */
+const UNTIL_ANSWERED = 2 ** 31 - 1;
 
 beforeAll(async () => {
   await initSodium();
@@ -111,7 +118,7 @@ describe("a policy that forbids copies, read at a start where only the copy hold
     const sentBefore = server.writes.length;
     expect(await policyForbidsCopies(alice), "no notice").toBeNull();
     expect({ kept: localStorage.getItem(POLICY_WIPE_NOTICE_KEY), said: takePolicyWipeNotice(), marked: copyIsBeingRemoved(ALICE) }).toEqual({ kept: null, said: null, marked: false });
-    await retryHeldPolicyWipes({ deleteWaitMs: 50 });
+    await retryHeldPolicyWipes({ deleteWaitMs: UNTIL_ANSWERED });
     expect(server.writes.slice(sentBefore)).toEqual([]);
     expect(await copyAsLeft()).toEqual({ stop: true, waiting: 1 });
   }, 120_000);
@@ -120,15 +127,15 @@ describe("a policy that forbids copies, read at a start where only the copy hold
     vi.stubGlobal("localStorage", webStorage());
     await unopenableCopy(ALICE);
     expect((await readWaiting(ALICE)).kind).toBe("unreadable");
-    await applyOrgOfflineCachePolicy(false, ALICE, { send: null, server: "srv", mayWrite: () => true }, { deleteWaitMs: 50 });
+    await applyOrgOfflineCachePolicy(false, ALICE, { send: null, server: "srv", mayWrite: () => true }, { deleteWaitMs: UNTIL_ANSWERED });
     expect((await readWaiting(ALICE)).kind, "deleted without the mark").toBe("none");
     expect(takePolicyWipeNotice(), "and said").not.toBeNull();
 
     await unopenableCopy(ALICE);
     expect(markRestoreStop(ALICE, markAt(5))).toBe(true);
     try {
-      expect(await applyOrgOfflineCachePolicy(false, ALICE, { send: null, server: "srv", mayWrite: () => true }, { deleteWaitMs: 50 })).toBeNull();
-      await retryHeldPolicyWipes({ deleteWaitMs: 50 });
+      expect(await applyOrgOfflineCachePolicy(false, ALICE, { send: null, server: "srv", mayWrite: () => true }, { deleteWaitMs: UNTIL_ANSWERED })).toBeNull();
+      await retryHeldPolicyWipes({ deleteWaitMs: UNTIL_ANSWERED });
       expect((await readWaiting(ALICE)).kind).toBe("unreadable");
       expect({ said: takePolicyWipeNotice(), marked: copyIsBeingRemoved(ALICE) }).toEqual({ said: null, marked: false });
     } finally {
@@ -205,7 +212,7 @@ describe("a copy that takes its stop while the policy's one attempt runs (a sync
         if (stops) await stopTheCopy();
         return send(batch, signal);
       };
-      const notice = await applyOrgOfflineCachePolicy(false, ALICE, { send: sendThenStop, server: "srv", mayWrite }, { deleteWaitMs: 50 });
+      const notice = await applyOrgOfflineCachePolicy(false, ALICE, { send: sendThenStop, server: "srv", mayWrite }, { deleteWaitMs: UNTIL_ANSWERED });
       return { notice, left: await copyAsLeft(), said: takePolicyWipeNotice() };
     };
     const control = await run(false);
@@ -244,7 +251,7 @@ describe("a copy that takes its stop while the policy's one attempt hands its ch
         at = server.writes.length;
         return send(batch, signal);
       };
-      await applyOrgOfflineCachePolicy(false, ALICE, { send: handedOver, server: "srv", mayWrite }, { deleteWaitMs: 50 });
+      await applyOrgOfflineCachePolicy(false, ALICE, { send: handedOver, server: "srv", mayWrite }, { deleteWaitMs: UNTIL_ANSWERED });
       const sent = server.writes.slice(at);
       alice.store.close();
       return { alice, sent };
@@ -283,7 +290,7 @@ describe("a copy that takes its stop while the policy's one attempt hands its ch
         return answer;
       };
       const before = server.writes.length;
-      await applyOrgOfflineCachePolicy(false, ALICE, { send: stopAfterFirst, server: "srv", mayWrite }, { deleteWaitMs: 50 });
+      await applyOrgOfflineCachePolicy(false, ALICE, { send: stopAfterFirst, server: "srv", mayWrite }, { deleteWaitMs: UNTIL_ANSWERED });
       const reached = server.writes.slice(before);
       const afterStop = atStop === null ? null : server.writes.slice(atStop);
       alice.store.close();
@@ -336,7 +343,7 @@ describe("the two roads of a start that remove a copy, over a copy that only hol
     vi.stubGlobal("indexedDB", real);
     // The next start, as App.loadPolicy runs it: the policy's one attempt (its held branch), then the retry.
     await policyForbidsCopies(open);
-    await retryHeldPolicyWipes({ deleteWaitMs: 50 });
+    await retryHeldPolicyWipes({ deleteWaitMs: UNTIL_ANSWERED });
     expect(await copyAsLeft(), "deleted").toBeNull();
 
     freshDb();
@@ -352,7 +359,7 @@ describe("the two roads of a start that remove a copy, over a copy that only hol
     await stopTheCopy();
     const sentBefore = server.writes.length;
     await policyForbidsCopies(alice);
-    await retryHeldPolicyWipes({ deleteWaitMs: 50 });
+    await retryHeldPolicyWipes({ deleteWaitMs: UNTIL_ANSWERED });
     expect(server.writes.slice(sentBefore)).toEqual([]);
     expect(await copyAsLeft()).toEqual({ stop: true, waiting: 1 });
     expect(takePolicyWipeNotice(), "nothing is said of a removal").toBeNull();

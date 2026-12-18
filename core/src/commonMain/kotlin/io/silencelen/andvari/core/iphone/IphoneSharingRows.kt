@@ -60,7 +60,6 @@ internal object IphoneSharingRows {
     const val INCOMING_DECLINE = "decline"
 
     const val NAME = "name"
-    const val OWNER = "owner"
     const val NAME_ONCE_ACCEPTED = "nameOnceAccepted"
     const val LOG = "log"
     const val LINK_AGAIN_DETAIL = "linkAgainDetail"
@@ -239,10 +238,10 @@ internal object IphoneSharingRows {
         // The offered vaults are drawn once, in the section of prompts above this page.
         rows += IphoneRow.Title(VAULTS_TITLE, IphoneSentences.placeholder(IphonePlaceholder.SHARED_VAULTS), true, false)
         for (v in account.vaults) {
-            // One entry that says the vault: its name, and its role line as its second line. Its lines and presses stand
-            // after it as rows of their own.
+            // One entry that says the vault: its name, and as its second line its role line with its owner under it
+            // ([secondLine]). Its other lines and presses stand after it as rows of their own.
             val at = vaultRowId(v.vaultId, NAME)
-            rows += form.many(at, listOf(form.shownEntry(at, idPart(v.vaultId), vaultName(v), IphoneText.Plain(roleLine(v)))))
+            rows += form.many(at, listOf(form.shownEntry(at, idPart(v.vaultId), vaultName(v), IphoneText.Plain(secondLine(v)))))
             rows += stateLines(v)
             rows += waitingRows(form, v, actions)
             rows += membersPress(form, v, actions)
@@ -420,7 +419,8 @@ internal object IphoneSharingRows {
         val name = NameSlot.of(screen.vault.name?.let { label(it) }, IphoneText.ph(IphonePlaceholder.VAULT_NAME_IN_LINE_NOT_KNOWN))
         val heading = IphoneText.phNamed(IphonePlaceholder.VAULT_MEMBERS_OF, name)
         val title = if (!screen.mayBeIncomplete) heading else IphoneText.Plain(heading.shown() + " (" + IphoneText.of(CopyKey.MEMBERS_MAY_BE_INCOMPLETE).shown() + ")")
-        rows += IphoneRow.Title(MEMBERS_TITLE, title, true, false)
+        // The heading carries the vault's name: it is drawn as written, never in capitals.
+        rows += IphoneRow.Title(MEMBERS_TITLE, title, true, false, asWritten = true)
         val users = HashSet<String>()
         val entries = ArrayList<IphoneEntry>()
         val asks = ArrayList<IphoneRow.Ask>()
@@ -1034,18 +1034,25 @@ internal object IphoneSharingRows {
     }
 
     /**
-     * What a shared vault's row says, in Android's order and under Android's conditions: its owner, the line that its name
-     * comes once it is accepted, its history's state (in the error look for a history that failed or a key that was
-     * refused), the history hint, the owner's lack of space and whose space it is, its deletion, the copy this device
-     * keeps, the mark of a change that waits where no line of that change is handed, the line of a vault read only here,
-     * an ownership offer, and a move out of it that is not finished (in the error look).
+     * The vault entry's second line: its role line ([roleLine]) and, on a line of its own under it, its owner where it has
+     * one, in Android's words.
+     */
+    private fun secondLine(v: SharedVaultRow): String =
+        listOfNotNull(roleLine(v), v.owner?.let { IphoneText.ph(IphonePlaceholder.VAULT_OWNER, personLine(it)).shown() }).joinToString("\n")
+
+    /**
+     * What a shared vault's row says under its entry, in Android's order and under Android's conditions (its owner is in
+     * the entry's second line, [secondLine]): the line that its name comes once it is accepted, its history's state (in
+     * the error look for a history that failed or a key that was refused), the history hint, the owner's lack of space
+     * and whose space it is, its deletion, the copy this device keeps, the mark of a change that waits where no line of
+     * that change is handed, the line of a vault read only here, an ownership offer, and a move out of it that is not
+     * finished (in the error look).
      */
     private fun stateLines(v: SharedVaultRow): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
         fun add(part: String, text: IphoneText, look: IphoneLineLook = IphoneLineLook.QUIET) {
             rows += IphoneRow.Line(vaultRowId(v.vaultId, part), text, look)
         }
-        v.owner?.let { add(OWNER, IphoneText.ph(IphonePlaceholder.VAULT_OWNER, personLine(it))) }
         if (v.name == null && (v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST || v.log == VaultLogState.LINK_AGAIN)) {
             add(NAME_ONCE_ACCEPTED, IphoneText.ph(IphonePlaceholder.VAULT_NAME_NOT_KNOWN))
         }

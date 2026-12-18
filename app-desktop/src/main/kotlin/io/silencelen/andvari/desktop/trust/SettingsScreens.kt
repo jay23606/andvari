@@ -335,9 +335,9 @@ internal fun ChangePasswordSection(model: TrustModel, s: AppSnapshot, account: A
     var replacement by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
     SectionTitle(Placeholder.CHANGE_PASSWORD)
-    s.instance?.let { Say(UiText.Plain(fillCopy(CopyKey.MASTER_PASSWORD_FOR, account.email, it.label.name, it.label.origin)), style = MaterialTheme.typography.bodySmall) }
     Quiet(UiText.ph(Placeholder.CHANGE_PASSWORD_EFFECT))
-    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), current) { current = it }
+    namingLines(account.email, s.instance?.label)?.let { TwoQuietLines(it) }
+    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), current, named = namingLines(account.email, s.instance?.label)) { current = it }
     SecretField(UiText.ph(Placeholder.NEW_PASSWORD_FIELD), replacement) { replacement = it }
     MasterPasswordStrengthHints(replacement)
     SecretField(UiText.ph(Placeholder.NEW_PASSWORD_AGAIN_FIELD), again) { again = it }

@@ -99,9 +99,10 @@ internal fun LinkDevicePasswordScreen(model: TrustModel, s: AppSnapshot, screen:
     }
     val submitCode = { if (code.isNotBlank() && !s.busy) model.run({ entry.submitLinkCode(screen, code.trim()) }) { code = "" } }
     AuthColumn {
-        WindowHead(screen.prompt.title?.let { UiText.of(it) }, screen.prompt.instance)
+        WindowHead(null)
+        TwoQuietLines(promptNaming(screen.prompt))
         if (!screen.codeNeeded) {
-            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submitPassword() }) { password = it }
+            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submitPassword() }, named = promptNaming(screen.prompt)) { password = it }
             Main(UiText.of(CopyKey.SERVER_SIGN_IN), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) { submitPassword() }
         } else {
             Field(UiText.ph(Placeholder.TWO_STEP_CODE_FIELD), code, mono = true, onEnter = { submitCode() }) { code = it }

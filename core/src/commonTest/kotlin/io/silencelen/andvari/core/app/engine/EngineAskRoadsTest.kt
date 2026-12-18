@@ -83,7 +83,7 @@ class EngineAskRoadsTest {
         val (w, s) = world(AppPlatform.ANDROID)
         w.app.lock()
         val fill = assertNotNull(w.app as? UnlockForFilling)
-        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(assertNotNull(w.app.snapshot.locked), RestoredStopRig.STRONG))
+        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(assertNotNull(w.app.snapshot.locked), RestoredStopRig.STRONG, null))
         w.advanceMonotonicOnly(AskWorld.GRACE_MS + 1)
         val late = ArrayList<FillCredential?>()
         w.app.fillOnePick(s.loginId) { late += it }

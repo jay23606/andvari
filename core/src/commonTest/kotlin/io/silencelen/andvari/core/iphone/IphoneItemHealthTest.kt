@@ -16,9 +16,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * A login's health on its own page on the iPhone, directly after the kind line: its strength, the other logins that use
- * the same password, its breaches once known, and when it was last used; read from what the device holds, once per
- * drawing, and never for another kind of item or while an editor stands on the page.
+ * A login's health on its own page on the iPhone, in a section of its own under the fields: its strength, the other
+ * logins that use the same password, its breaches once known, and when it was last used; read from what the device
+ * holds, once per drawing, and never for another kind of item or while an editor stands on the page.
  */
 class IphoneItemHealthTest {
     /** The fake, its content answering the health reads with the maps chosen here (the engine's where none is), counting each read. */
@@ -125,13 +125,15 @@ class IphoneItemHealthTest {
         const val REUSED = "vault.item.health.reused"
         const val BREACHED = "vault.item.health.breached"
         const val USED = "vault.item.health.used"
+        const val GAP = "vault.item.status.gap"
+        const val END = "vault.item.status.end"
         const val STRENGTH = "h5-middling"
         const val USED_AT = 1_700_000_000_000L
     }
 
     /** Attack: the rows misplaced, the strength in the wrong look or slot, a reused or breached row with nothing to say, the use not a quiet line with its day. */
     @Test
-    fun aLoginWithAnEntryShowsItsStrengthAndItsLastUseAfterTheKindLine() {
+    fun aLoginWithAnEntryShowsItsStrengthAndItsLastUseUnderTheFields() {
         val b = Bed()
         b.seedThree()
         b.api.health = mapOf(b.login to entry(b.login))
@@ -139,7 +141,9 @@ class IphoneItemHealthTest {
         val (rows, _, _) = b.drawn()
         val ids = rows.map { it.id }
         val kind = ids.indexOf(IphoneItemRows.KIND)
-        assertEquals(listOf(IphoneItemRows.KIND, STRENGTH_ID, USED, IphoneItemRows.USERNAME), ids.subList(kind, kind + 4))
+        assertEquals(listOf(IphoneItemRows.KIND, IphoneItemRows.USERNAME), ids.subList(kind, kind + 2))
+        val gap = ids.indexOf(GAP)
+        assertEquals(listOf(IphoneItemRows.ADDRESS + ".0.copy." + b.login, GAP, STRENGTH_ID, USED, END, IphoneItemRows.HISTORY_OPEN + "." + b.login), ids.subList(gap - 1, gap + 5))
         val strength = line(rows, STRENGTH_ID)
         assertEquals(IphonePlaceholder.ITEM_HEALTH_STRENGTH, ph(strength).placeholder)
         assertEquals(listOf(STRENGTH), ph(strength).args)
@@ -181,8 +185,8 @@ class IphoneItemHealthTest {
         val rows = b.drawn().first
         assertEquals(listOf(STRENGTH_ID, REUSED, BREACHED, USED), healthIds(rows))
         val ids = rows.map { it.id }
-        assertEquals(ids.indexOf(IphoneItemRows.KIND) + 1, ids.indexOf(STRENGTH_ID), "directly after the kind line")
-        assertEquals(ids.indexOf(USED) + 1, ids.indexOf(IphoneItemRows.USERNAME), "the username directly after")
+        assertEquals(ids.indexOf(IphoneItemRows.ADDRESS + ".0.copy." + b.login) + 1, ids.indexOf(GAP), "directly after the fields")
+        assertEquals(ids.indexOf(END) + 1, ids.indexOf(IphoneItemRows.HISTORY_OPEN + "." + b.login), "the earlier versions directly after")
         b.crashes.none()
     }
 
@@ -212,7 +216,7 @@ class IphoneItemHealthTest {
         assertEquals(listOf(USED), healthIds(rows), "an age with a use")
         assertUsedAt(rows, USED_AT, "the age's use")
         val ids = rows.map { it.id }
-        assertEquals(ids.indexOf(IphoneItemRows.KIND) + 1, ids.indexOf(USED), "directly after the kind line")
+        assertEquals(listOf(IphoneItemRows.ADDRESS + ".0.copy." + b.login, GAP, USED, END), ids.subList(ids.indexOf(GAP) - 1, ids.indexOf(GAP) + 3), "under the fields, in a section of its own")
 
         b.api.ages = mapOf(b.login to age(b.login, null))
         rows = b.drawn().first

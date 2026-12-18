@@ -87,7 +87,7 @@ class QuickUnlockForFillingRefusesAsQuickUnlockTest {
     )
 
     private val app: suspend (EngineAppApi, LockedScreen) -> QuickUnlockResult = { a, s -> a.quickUnlock(s) }
-    private val filling: suspend (EngineAppApi, LockedScreen) -> QuickUnlockResult = { a, s -> (a as UnlockForFilling).quickUnlockForFilling(s) }
+    private val filling: suspend (EngineAppApi, LockedScreen) -> QuickUnlockResult = { a, s -> (a as UnlockForFilling).quickUnlockForFilling(s, null) }
 
     /**
      * One device per member, each made by [device] and set by [setUp]; [tries] asks the member that often on the screen

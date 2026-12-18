@@ -66,11 +66,11 @@ class LookedAgainTest {
     @Test
     fun aPasswordStepNamesTheAccountAndServerOnce() {
         val lock = body(src("AccountScreens.kt"), "internal fun LockScreen(")
-        assertTrue("PasswordStepTitle(lockTitle(locked), locked.prompt.instance)" in lock)
+        assertTrue("TwoQuietLines(lockNaming(locked))" in lock)
         assertTrue("InstanceName(" !in lock, "the server is not named a second time")
         assertTrue("if (largeFont()) SigilMark(" in lock, "the wordmark gives way at the largest font")
         val link = body(src("LinkAndRecoveryScreens.kt"), "internal fun LinkDevicePasswordScreen(")
-        assertTrue("PasswordStepTitle(" in link && "InstanceName(" !in link)
+        assertTrue("TwoQuietLines(promptNaming(screen.prompt))" in link && "InstanceName(" !in link)
         assertEquals(1.5f, LARGE_FONT_SCALE)
     }
 

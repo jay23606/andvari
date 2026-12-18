@@ -198,8 +198,14 @@ class OffersAreNotReleasesTest {
         for (name in listOf("FillChooserActivity.kt", "AppFillConfirmActivity.kt", "CardFillConfirmActivity.kt", "FillValueGateActivity.kt")) {
             assertFalse(src(name).contains("ContentFill.release("), "$name: a pick inside andvari is a use")
         }
-        // The value gate fires on the person's pick of a row: it reads that one item with the recording reads.
-        assertTrue(src("FillValueGateActivity.kt").contains("ContentFill.loginById(open.content, id) ?: ContentFill.cardById(open.content, id)"))
+        // The value gate fires on the person's pick of a row: that one login's values come only through the one pick,
+        // named for the form (the core's recording read); the gate builds the row from them and reads no value itself.
+        val gate = src("FillValueGateActivity.kt")
+        assertTrue(gate.contains("fillOnePick(itemId, requester = fillRequester(form))"))
+        assertTrue(gate.contains("ContentFill.loginWithPicked(open.content, id, cred)"))
+        assertTrue(gate.contains("fillOneCardPick(itemId, requester = fillRequester(form))"))
+        assertTrue(gate.contains("ContentFill.cardWithPicked(open.content, id, card)"))
+        assertFalse(Regex("ContentFill\\.(loginById|cardById)\\(|fillCredential|fillCardField").containsMatchIn(gate), "the gate reads no value itself")
         assertTrue(src("FillChooserActivity.kt").contains("ContentFill.loginById(") && src("FillChooserActivity.kt").contains("ContentFill.cardById("))
         assertTrue(src("AppFillConfirmActivity.kt").contains("ContentFill.loginById("))
         assertTrue(src("CardFillConfirmActivity.kt").contains("ContentFill.cardById("))

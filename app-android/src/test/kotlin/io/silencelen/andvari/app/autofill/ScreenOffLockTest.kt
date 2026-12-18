@@ -71,7 +71,7 @@ class ScreenOffLockTest {
 
     /** The person fills a login: the autofill window's unlock opens the vault, and the window closes. */
     private fun openedFromTheFillWindow() {
-        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD) })
+        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD, null) })
         m.touched()
         m.onSnapshot(api.snapshot)
         assertEquals(AppPhase.UNLOCKED, api.snapshot.phase, "the rig: open for filling")

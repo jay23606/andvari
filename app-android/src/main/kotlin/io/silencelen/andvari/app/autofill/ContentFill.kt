@@ -134,6 +134,32 @@ internal object ContentFill {
      */
     fun loginById(content: VaultContent, itemId: String): VaultItem? = loginOf(content, itemId, recorded = true)
 
+    /** Whether [itemId] is a login of the working set; no value is read. */
+    fun isLogin(content: VaultContent, itemId: String): Boolean =
+        overtakable(false) { content.fillLogins(emptyList()).any { it.itemId == itemId } }
+
+    /**
+     * One login of the working set by id, built with the values the one pick handed ([picked]), for the value gate; no
+     * value is read here. Null when it is no longer there.
+     */
+    fun loginWithPicked(content: VaultContent, itemId: String, picked: io.silencelen.andvari.core.app.FillCredential): VaultItem? = overtakable(null) {
+        val l = content.fillLogins(emptyList()).firstOrNull { it.itemId == itemId } ?: return@overtakable null
+        VaultItem(itemId, "", 0L, 0L, ItemDoc(type = "login", name = l.name, login = LoginData(username = picked.username, password = picked.password, uris = addresses(l))))
+    }
+
+    /** Whether [itemId] is a card of the working set that has a number; no value is read. */
+    fun isCard(content: VaultContent, itemId: String): Boolean =
+        overtakable(false) { content.fillCards().any { it.itemId == itemId && it.hasNumber } }
+
+    /**
+     * One card of the working set by id, built with the values the one pick handed ([picked]), for the value gate; no
+     * value is read here. Null when it is no longer there.
+     */
+    fun cardWithPicked(content: VaultContent, itemId: String, picked: CardData): VaultItem? = overtakable(null) {
+        val c = content.fillCards().firstOrNull { it.itemId == itemId } ?: return@overtakable null
+        VaultItem(itemId, "", 0L, 0L, ItemDoc(type = "card", name = c.name, card = picked))
+    }
+
     private fun loginOf(content: VaultContent, itemId: String, recorded: Boolean): VaultItem? = overtakable(null) {
         val l = content.fillLogins(emptyList()).firstOrNull { it.itemId == itemId } ?: return@overtakable null
         val cred = (if (recorded) content.fillCredential(itemId) else content.fillCredentialUnrecorded(itemId)) ?: return@overtakable null

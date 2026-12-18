@@ -342,7 +342,7 @@ class SharedTestServerWalksTest {
         val sentBefore = server.calls.size
 
         // The autofill window's unlock, as the window runs it.
-        assertEquals(VaultUnlockResult.DONE, overlayUnlock(a, assertNotNull(a.snapshot.locked), strong))
+        assertEquals(VaultUnlockResult.DONE, overlayUnlock(a, assertNotNull(a.snapshot.locked), strong, null))
         m.onSnapshot(a.snapshot)
         assertEquals(AppPhase.UNLOCKED, a.snapshot.phase, "the vault is open for filling")
         assertNull(a.snapshot.entry, "no kit in the journey")

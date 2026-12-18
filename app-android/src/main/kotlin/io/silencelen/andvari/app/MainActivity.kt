@@ -343,6 +343,7 @@ internal fun SecretField(
     onDone: (() -> Unit)? = null,
     revealed: MutableState<Boolean>? = null,
     digits: Boolean = false,
+    description: String? = null,
     onChange: (String) -> Unit,
 ) {
     val showState = revealed ?: remember { mutableStateOf(false) }
@@ -351,7 +352,9 @@ internal fun SecretField(
     // Held kept in an editor: the fixed stand-in, heard as unchanged; its Show asks and shows what a yes fills in.
     val kept = io.silencelen.andvari.app.trust.LocalKeptField.current?.takeIf { it.kept }
     // The label, in the field's own label style (small once it stands on the box's edge), gets its room when it wraps.
-    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label, MaterialTheme.typography.bodySmall)).keptName(kept, label), label = { Text(label) }, singleLine = true,
+    // A [description] is read after the label, never shown: a master password's field says whose vault and which server.
+    val told = if (description == null) Modifier else Modifier.semantics { this[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription] = listOf(label, description) }
+    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label, MaterialTheme.typography.bodySmall)).keptName(kept, label).then(told), label = { Text(label) }, singleLine = true,
         visualTransformation = if (kept != null) KeptMask else if (show) VisualTransformation.None else PasswordVisualTransformation(),
         // Cut E (v2 #4): a masking transformation alone does NOT tell the IME the field is a
         // secret — without KeyboardType.Password the keyboard's suggestion strip and personal

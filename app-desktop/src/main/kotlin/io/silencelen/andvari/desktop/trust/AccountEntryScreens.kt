@@ -195,8 +195,9 @@ internal fun SignInServerScreen(model: TrustModel, s: AppSnapshot, screen: Entry
 }
 
 /**
- * The password screen (§4.4): it names the account, the instance and its origin — "Master password for {email} on
- * {name} ({origin})" — from the address as it is typed. The two-step code is asked on the same screen once the
+ * The password screen (section 4.4): it names the server by its full origin above the email field, before and after an
+ * email is typed (the email is its own field, so no line repeats it), and the password field is described by the typed
+ * email and the origin. The two-step code is asked on the same screen once the
  * server said so; the password is not sent again with it.
  */
 @Composable
@@ -216,17 +217,12 @@ internal fun SignInScreen(model: TrustModel, s: AppSnapshot, screen: EntryScreen
     val submitCode = { if (code.isNotBlank() && !s.busy) model.run({ entry.submitSignInCode(screen, code.trim()) }) { code = ""; codeSpent = codeStepSpent(it) } }
     AuthColumn {
         BrandHead()
-        // As the lock screen: one quiet centred naming under the head, the current app's place for its address line. It
-        // names the server (its name, its origin) until an address is typed, then the account on that server (§4.4),
-        // each once; two lines either way, in a slot of a fixed height, so the fields under it never move.
-        FixedSlot(SIGN_IN_TITLE_SLOT) { SignInNaming(screen, email) }
-        if (screen.prompt.instance.selfNamed) {
-            Say(CopyKey.AS_THE_SERVER_NAMES_ITSELF, Modifier.fillMaxWidth(), MaterialTheme.typography.bodySmall.copy(textAlign = TextAlign.Center), MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Gap(8)
+        // The server's full origin alone under the head (section 4.4), before and after an email is typed: the email is its own
+        // field just below, so nothing above it moves as it is typed. The password field is described by both.
+        TwoQuietLines(signInNaming(screen, email))
         Field(UiText.ph(Placeholder.EMAIL_FIELD), email) { email = it }
         if (!signInAsksCode(screen, codeSpent)) {
-            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submitPassword() }) { password = it }
+            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submitPassword() }, named = namingLines(email, screen.prompt.instance)) { password = it }
             Main(UiText.of(CopyKey.SERVER_SIGN_IN), enabled = email.isNotBlank() && password.isNotEmpty() && !s.busy, busy = s.busy) { submitPassword() }
             // As the current app: the wait is named while the password is checked, in a slot, so nothing under it moves.
             FixedSlot(BUSY_LINE_SLOT) { if (s.busy) Quiet(UiText.ph(Placeholder.CHECKING_PASSWORD)) }
@@ -249,28 +245,6 @@ internal fun codeStepSpent(r: SignInAnswer): Boolean = r != SignInAnswer.CODE_NE
 
 /** The sign-in screen asks for the two-step code: the shared code says so, and the step was not used up here. */
 internal fun signInAsksCode(screen: EntryScreen.SignIn, codeSpent: Boolean): Boolean = screen.codeNeeded && !codeSpent
-
-/** The sign-in naming's slot: two quiet lines of the body style. */
-internal val SIGN_IN_TITLE_SLOT = 52.dp
-
-/** The sign-in screen's naming line once an address is typed ([CopyKey.MASTER_PASSWORD_FOR]); null before. */
-internal fun signInTitle(screen: EntryScreen.SignIn, typedEmail: String): UiText? =
-    if (typedEmail.isBlank()) null else UiText.of(screen.prompt.titleFor(typedEmail.trim()))
-
-/** [signInTitle], or the server's name over its origin while no address is typed; quiet and centred. */
-@Composable
-private fun SignInNaming(screen: EntryScreen.SignIn, typedEmail: String) {
-    val tone = MaterialTheme.colorScheme.onSurfaceVariant
-    val centred = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center)
-    val instance = screen.prompt.instance
-    val line = signInTitle(screen, typedEmail)
-    if (line == null) {
-        if (instance.name.isNotEmpty()) Text(instance.name, Modifier.fillMaxWidth(), color = tone, style = centred)
-        Text(instance.origin, Modifier.fillMaxWidth(), color = tone, style = centred.copy(fontFamily = FontFamily.Monospace))
-    } else {
-        Text(monospacedOrigin(line.shown(), instance.origin), Modifier.fillMaxWidth(), color = tone, style = centred)
-    }
-}
 
 /** §8.7: the account requires new devices to be linked. The design gives no wording (reserved keys). */
 @Composable

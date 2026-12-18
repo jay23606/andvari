@@ -3,9 +3,10 @@ import SwiftUI
 import UIKit
 
 /// A heading, heard as one by a screen reader. A large title is a section's heading in the serif face; a small one is
-/// a section's header, written in upper case as the system writes one and heard in its own words. A title that may
-/// shrink keeps to three lines and shrinks to no less than 85 percent at the ordinary text sizes; at the largest text
-/// sizes it does not shrink and takes as many lines as it needs. It is never cut.
+/// a section's header, written in upper case as the system writes one, or as written where the row says so, and heard
+/// in its own words. A title that may shrink keeps to three lines and shrinks to no less than 85 percent at the
+/// ordinary text sizes; at the largest text sizes it does not shrink and takes as many lines as it needs. It is never
+/// cut.
 struct RowTitleView: View {
     let row: IphoneRow.Title
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -31,29 +32,39 @@ struct RowTitleView: View {
     }
 
     @ViewBuilder private var words: some View {
-        if row.small {
+        if row.small && IdRows.isAccountLine(row) {
+            // A header that names the account: its address never breaks with an added hyphen. It is written in upper
+            // case as every header is, and heard in its own words.
+            RowIdWords(text: row.text, face: IdFace(style: .footnote), font: .footnote.weight(.semibold), color: Palette.inkDim, upper: true, spoken: RowNames.words(row.text))
+        } else if row.small {
             header
                 .accessibilityLabel(RowNames.words(row.text))
         } else if IdRows.isAccountLine(row) {
-            // The lock screen's title names the account and its server: the ids in it never break with an added hyphen.
+            // A title that names the account or its server: the ids in it never break with an added hyphen.
             RowIdWords(text: row.text, face: IdFace(style: .title3, serif: true), font: .system(.title3, design: .serif).weight(.semibold))
         } else {
             RowWords(text: row.text, font: .system(.title3, design: .serif).weight(.semibold))
         }
     }
 
-    /// The header's words in upper case; words not approved yet keep the italic gold of every row.
+    /// The header's words; words not approved yet keep the italic gold of every row.
     @ViewBuilder private var header: some View {
         if RowNames.isPlaceholder(row.text) {
-            Text(verbatim: RowNames.words(row.text).uppercased())
+            Text(verbatim: headerWords)
                 .font(.footnote.weight(.semibold))
                 .italic()
                 .foregroundStyle(Palette.goldText)
         } else {
-            Text(verbatim: RowNames.words(row.text).uppercased())
+            Text(verbatim: headerWords)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Palette.inkDim)
         }
+    }
+
+    /// The header's words in upper case, or as written where the row says so.
+    private var headerWords: String {
+        let words = RowNames.words(row.text)
+        return row.asWritten ? words : words.uppercased()
     }
 }
 

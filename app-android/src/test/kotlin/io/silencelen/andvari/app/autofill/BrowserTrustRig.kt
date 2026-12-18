@@ -151,6 +151,17 @@ internal class BrowserTrustRig {
         assertEquals(AppPhase.UNLOCKED, api.snapshot.phase)
         return Vault(api, m, assertNotNull(api.content))
     }
+    /**
+     * [v]'s vault locked and opened again by a fill unlock bound to [form]'s requester, as the autofill unlock does: its
+     * one fill covers [form]'s next pick, and only that one. Returns the vault as now open (the new opening's content).
+     */
+    fun fillUnlock(v: Vault, form: ParsedForm): Vault {
+        v.api.lock()
+        runBlocking { v.api.unlockForFilling(assertNotNull(v.api.snapshot.locked), FakeScenes.PASSWORD, fillRequester(form)) }
+        v.model.onSnapshot(v.api.snapshot)
+        assertEquals(AppPhase.UNLOCKED, v.api.snapshot.phase, "rig: the fill unlock opened the vault")
+        return Vault(v.api, v.model, assertNotNull(v.api.content))
+    }
 
     /** No account on this phone (signed out, or after a wipe that ended the session), set as the app's one session. */
     fun signedOutSession() {

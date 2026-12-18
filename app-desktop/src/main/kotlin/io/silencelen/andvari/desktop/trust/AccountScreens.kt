@@ -19,10 +19,10 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,8 +64,8 @@ import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.desktop.Wordmark
 
 /**
- * The lock screen of a kept session (IF-3 author note 5): it names the account, the instance and its origin
- * (`locked.prompt.title`, §4.4), takes the master password, and nothing else is sent. The desktop has no quick unlock.
+ * The lock screen of a kept session (IF-3 author note 5): it names the account by its email and the server by the full
+ * origin this computer holds (section 4.4), takes the master password, and nothing else is sent. The desktop has no quick unlock.
  * Under a fork the unlock still opens what this computer holds, read-only (§4.4 "a fork stops
  * traffic, not reading"); a damaged pin record blocks it, and the ways on are signing out and forgetting the server.
  */
@@ -87,10 +87,14 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
     SideEffect { if (askWords == null) heard.words = null }
     CompositionLocalProvider(LocalHeardLines provides heard) { AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Sigil()
-        // Who is locked and on which server (§4.4), named once: one quiet line in the place and the tone of the current
-        // app's address line under the head, the origin whole and monospaced in it; the field's label says what to type.
-        LockNameLine(locked)
+        // Room above the two lines, so they stand as a block of their own and not as part of the mark's lockup.
         Gap(20)
+        // Who is locked and on which server (section 4.4), named once under the head: the email and the full origin, each on a
+        // quiet line of its own; the field's label says what to type, and the field is described by both lines.
+        TwoQuietLines(lockNaming(locked))
+        // 12 under the lines, as under the lines above every other field they name: at the smallest window the lock's
+        // last press, Sign out, then still stands on the first screen under a server's end.
+        Gap(12)
         UpdateNotice(model, s)
         // Under a server policy that keeps the account's keys at the server, every unlock asks it (none while it cannot be
         // reached, and nothing is removed then): the shared code's line, as handed.
@@ -134,7 +138,7 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
         // first printable key typed on the line comes back to this field ([RetryField]), so a quick retry is not lost.
         model.said.collectAsState().value
         Box(Modifier.fillMaxWidth().onFocusChanged { fieldFocused = it.hasFocus }.then(heard.retry.target)) {
-            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }, description = lockWrongPasswordLine(model, s)) { password = it }
+            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }, description = lockWrongPasswordLine(model, s), named = lockNaming(locked)) { password = it }
         }
         Main(UiText.ph(Placeholder.UNLOCK_BUTTON), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) { submit() }
         // "Unlocking" and what the unlock answered, in a slot of a fixed height: Sign out under it does not move.
@@ -226,28 +230,9 @@ internal fun lockSignOutNamed(locked: LockedScreen, s: AppSnapshot): Boolean {
         mark.isNotEmpty() && notice.namedKept == mark && s.instance?.card !is InstanceCardState.Stopped
 }
 
-/** The lock screen's one naming line: [CopyKey.MASTER_PASSWORD_FOR] for the kept account. */
+/** The old long naming line for the kept account ([CopyKey.MASTER_PASSWORD_FOR]); the lock draws [TwoQuietLines] instead. */
 internal fun lockTitle(locked: LockedScreen): UiText =
     locked.prompt.title?.let { UiText.of(it) } ?: UiText.Plain(fillCopy(CopyKey.MASTER_PASSWORD_FOR, "", locked.prompt.instance.name, locked.prompt.instance.origin))
-
-/**
- * Every line of the lock screen that names the account or its server, in order: [lockTitle], and the self-named mark
- * when nobody but the server vouches for its name (T-R8). The server's name and its origin are each in it once.
- */
-internal fun lockNameLines(locked: LockedScreen): List<UiText> =
-    listOfNotNull(lockTitle(locked), if (locked.prompt.instance.selfNamed) UiText.of(CopyKey.AS_THE_SERVER_NAMES_ITSELF) else null)
-
-/** [lockNameLines], quiet and centred under the brand head; the origin in the line is monospaced, as everywhere. */
-@Composable
-private fun LockNameLine(locked: LockedScreen) {
-    val tone = MaterialTheme.colorScheme.onSurfaceVariant
-    val lines = lockNameLines(locked)
-    val named = monospacedOrigin(lines.first().shown(), locked.prompt.instance.origin)
-    Text(named, Modifier.fillMaxWidth().padding(top = 8.dp), color = tone, style = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center))
-    for (line in lines.drop(1)) {
-        Say(line, Modifier.fillMaxWidth().padding(top = 4.dp), MaterialTheme.typography.bodySmall.copy(textAlign = TextAlign.Center), tone)
-    }
-}
 
 /**
  * The signed-in account (IF-3 author note 1: UNLOCKED shows `account`), in the old desktop app's structure: the vault
@@ -308,7 +293,7 @@ private fun SignedInPages(model: TrustModel, s: AppSnapshot, account: AccountSna
     val fork = forked(s)
     val operator = model.operator.available(s)
     val page = if (fork || (wanted == SignedInPage.OPERATOR && !operator)) SignedInPage.VAULT else wanted
-    SignedInColumn {
+    SignedInColumn(vault = page == SignedInPage.VAULT) {
         when (page) {
             // The current app's vault window: its toolbar over a rule, then the list (which scrolls under the toolbar,
             // with what needs the person at its top).
@@ -449,15 +434,29 @@ internal enum class SignedInPage { VAULT, SHARING, SETTINGS, OPERATOR }
 /** A two-step enrolment is open and waits for its first code. */
 internal fun twoStepWaiting(account: AccountSnapshot): Boolean = account.twoStep?.enrolment != null
 
-/** The current desktop app's signed-in screens are one column of at most 760 dp, top-centred, the toolbar included. */
+/**
+ * Below [TWO_PANE_MIN_WIDTH] the signed-in screens are one column of at most 760 dp, top-centred, the toolbar included,
+ * as the current desktop app's.
+ */
 internal val SIGNED_IN_MAX_WIDTH = 760.dp
 
+/** From this window width on, the vault page shows the list and the open item side by side ([SignedInFrame]). */
+internal val TWO_PANE_MIN_WIDTH = 1024.dp
+
+/** A wide window's frame for the vault page: at most this wide, centred. */
+internal val WIDE_FRAME_MAX_WIDTH = 1280.dp
+
+/** The room a wide window leaves at each side of the vault page's frame. */
+internal val WIDE_FRAME_MARGIN = 24.dp
+
+/** The list pane's width beside the item pane in a wide window. */
+internal val LIST_PANE_WIDTH = 400.dp
+
+/** A page of its own (and vault health, the trash, Import and Export) in a wide window: one centred column at most this wide. */
+internal val WIDE_PAGE_MAX_WIDTH = 840.dp
+
 @Composable
-private fun SignedInColumn(content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = SIGNED_IN_MAX_WIDTH).fillMaxSize(), content = content)
-    }
-}
+private fun SignedInColumn(vault: Boolean, content: @Composable ColumnScope.() -> Unit) = SignedInFrame(vault, content)
 
 /**
  * The vault's toolbar, as the current app's: the name, then import, sharing, trash, vault health, Settings, the console
@@ -481,7 +480,7 @@ private fun SignedInTopBar(model: TrustModel, fork: Boolean, operator: Boolean, 
             if (canSave(state)) BarIcon(Icons.Default.FileUpload, Placeholder.IMPORT_PASSWORDS, enabled = !state.busy) { model.requestImport() }
             BarIcon(Icons.Default.Group, Placeholder.SHARING) { go(SignedInPage.SHARING) }
             BarIcon(Icons.Default.Delete, Placeholder.TRASH, enabled = !state.busy) { scope.launch { answer = sentence(c.openTrash()) } }
-            BarIcon(Icons.Default.HealthAndSafety, Placeholder.HEALTH, enabled = !state.busy) { c.openHealth() }
+            BarIcon(Icons.Default.VerifiedUser, Placeholder.HEALTH, enabled = !state.busy) { c.openHealth() }
             BarIcon(Icons.Default.Settings, Placeholder.SETTINGS) { go(SignedInPage.SETTINGS) }
             if (operator) BarIcon(Icons.Default.AdminPanelSettings, Placeholder.OPERATOR_CONSOLE) { go(SignedInPage.OPERATOR) }
             if (state.syncing) {

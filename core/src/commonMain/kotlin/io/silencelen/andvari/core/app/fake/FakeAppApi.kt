@@ -136,8 +136,80 @@ open class FakeAppApi(
     val platform: AppPlatform,
     private val stores: PreCutoverStores?,
     private val contentCrypto: io.silencelen.andvari.core.crypto.CryptoProvider? = null,
-) : AppApi, io.silencelen.andvari.core.app.UnlockForFilling, io.silencelen.andvari.core.app.AskAgainApi {
+) : AppApi, io.silencelen.andvari.core.app.UnlockForFilling, io.silencelen.andvari.core.app.AskAgainApi, io.silencelen.andvari.core.app.FillOnePick {
     constructor() : this(AppPlatform.IOS, null)
+
+    // ---- the one pick of a fill ----
+
+    /** When the one fill of the last fill unlock opened (null: there is none), the opening of the vault it belongs to, and who it is for. */
+    private var oneFillAt: Long? = null
+    private var oneFillIn: io.silencelen.andvari.core.app.content.VaultContent? = null
+    private var oneFillFor: io.silencelen.andvari.core.app.FillRequester? = null
+
+    /**
+     * As the engine: a fill unlock that opened the vault ([result] done) is the yes for the one fill it was started for,
+     * where fills are asked, bound to [requester] and to this opening of the vault, so a lock, a sign-out or an account
+     * switch ends it. A requester whose package is blank binds nothing; null binds only null.
+     */
+    private fun fillUnlocked(result: Any, requester: io.silencelen.andvari.core.app.FillRequester?) {
+        if (result != VaultUnlockResult.DONE && result != QuickUnlockResult.DONE) return
+        val binds = requester == null || requester.appPackage.isNotBlank()
+        oneFillAt = if (askGate.countsFill && binds) nowMs else null
+        oneFillIn = content
+        oneFillFor = if (binds) requester else null
+    }
+
+    /**
+     * As the engine: the one fill, taken now by a pick for [requester]: true once, within the grace of its fill unlock, in
+     * the same opening of the vault, and only for the requester it is bound to (never a blank one). A pick for another
+     * requester neither takes nor voids it.
+     */
+    private fun takeOneFill(requester: io.silencelen.andvari.core.app.FillRequester): Boolean {
+        val at = oneFillAt ?: return false
+        if (requester != oneFillFor || requester.appPackage.isBlank()) return false
+        val opening = oneFillIn
+        oneFillAt = null
+        oneFillIn = null
+        oneFillFor = null
+        val now = nowMs
+        return opening != null && opening === content && now >= at && now - at < FakeAskGate.GRACE_MS
+    }
+
+    /**
+     * One pick for a fill by [requester], as the engine makes it: [onResult] hears [read] once, at once when the one fill
+     * bound to that requester covers it, otherwise through the FILL ask: at once inside the grace or where fills are not
+     * asked, else after the yes; null on a cancel or a lock. [read] runs only then.
+     */
+    private fun <T> onePick(itemId: String, requester: io.silencelen.andvari.core.app.FillRequester, read: () -> T?, onResult: (T?) -> Unit) {
+        fun readNow(): T? = try {
+            read()
+        } catch (e: Exception) {
+            null
+        }
+        if (phase == AppPhase.UNLOCKED && takeOneFill(requester)) return onResult(readNow())
+        askGate.use(itemId, io.silencelen.andvari.core.app.SecretUse.FILL, { onResult(readNow()) }, { onResult(null) })
+    }
+
+    override fun fillOnePick(itemId: String, requester: io.silencelen.andvari.core.app.FillRequester, onResult: (io.silencelen.andvari.core.app.FillCredential?) -> Unit) =
+        onePick(itemId, requester, { content?.fillCredential(itemId) }, onResult)
+
+    override fun fillOneCardPick(itemId: String, requester: io.silencelen.andvari.core.app.FillRequester, onResult: (io.silencelen.andvari.core.client.CardData?) -> Unit) =
+        onePick(itemId, requester, { fillCardOf(itemId) }, onResult)
+
+    /** A card's values for a fill, whole: the fake content's six fields, read as the engine reads them; null when it has none. */
+    private fun fillCardOf(itemId: String): io.silencelen.andvari.core.client.CardData? {
+        val c = content ?: return null
+        val field = listOf("name", "number", "expMonth", "expYear", "cvv", "postal").associateWith { c.fillCardField(itemId, it) }
+        if (field.values.all { it == null }) return null
+        return io.silencelen.andvari.core.client.CardData(
+            cardholderName = field["name"],
+            number = field["number"],
+            expMonth = field["expMonth"],
+            expYear = field["expYear"],
+            securityCode = field["cvv"],
+            postalCode = field["postal"],
+        )
+    }
 
     /** The stores the first-launch wipe asked to delete, in order, over every start and retry (§12.4). Empty when this install had run it before. */
     val wiped: MutableList<PreCutoverStore> = ArrayList()
@@ -536,7 +608,7 @@ open class FakeAppApi(
     override suspend fun unlock(screen: LockedScreen, password: String): VaultUnlockResult = unlockAs(screen, password, forFilling = false)
 
     /** As the engine: no kit is made for a surface that only fills; the vault opens and the kit waits for the app. */
-    override suspend fun unlockForFilling(screen: LockedScreen, password: String): VaultUnlockResult = unlockAs(screen, password, forFilling = true)
+    override suspend fun unlockForFilling(screen: LockedScreen, password: String, requester: io.silencelen.andvari.core.app.FillRequester?): VaultUnlockResult = unlockAs(screen, password, forFilling = true).also { fillUnlocked(it, requester) }
 
     /** [AccountSnapshot.kitDueAtOpening]: opened by [unlockForFilling] while the account's kit is not confirmed; a lock ends it. */
     private var openedWithoutKit = false
@@ -616,7 +688,7 @@ open class FakeAppApi(
     override suspend fun quickUnlock(screen: LockedScreen): QuickUnlockResult = quickUnlockAs(screen, forFilling = false)
 
     /** As the engine: [quickUnlock] for a surface that only fills (no kit is due on any account quick unlock opens). */
-    override suspend fun quickUnlockForFilling(screen: LockedScreen): QuickUnlockResult = quickUnlockAs(screen, forFilling = true)
+    override suspend fun quickUnlockForFilling(screen: LockedScreen, requester: io.silencelen.andvari.core.app.FillRequester?): QuickUnlockResult = quickUnlockAs(screen, forFilling = true).also { fillUnlocked(it, requester) }
 
     private suspend fun quickUnlockAs(screen: LockedScreen, forFilling: Boolean): QuickUnlockResult {
         if (phase != AppPhase.LOCKED || snapshot.locked !== screen) return QuickUnlockResult.STALE

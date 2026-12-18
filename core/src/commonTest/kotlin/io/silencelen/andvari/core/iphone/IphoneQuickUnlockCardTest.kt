@@ -173,7 +173,7 @@ class IphoneQuickUnlockCardTest {
             val words = if (offered) IphonePlaceholder.QUICK_UNLOCK_OFFER else assertNotNull(lines[state])
             assertEquals(IphoneSentences.placeholder(words).shown(), lineOf(b).text.shown(), "$state $offered")
             if (TURN_ON in expected) {
-                assertEquals(IphonePressStyle.SECOND, b.press(TURN_ON).style)
+                assertEquals(IphonePressStyle.QUIET, b.press(TURN_ON).style)
                 assertEquals(IphoneSentences.placeholder(IphonePlaceholder.TURN_ON).shown(), b.press(TURN_ON).label.shown())
                 assertTrue(b.press(TURN_ON).enabled)
             }

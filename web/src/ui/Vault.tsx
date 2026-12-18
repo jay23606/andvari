@@ -1,4 +1,4 @@
-import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { ApiClient, ApiError, type SessionEndKind } from "../api/client";
 import type { AttachmentRef, ItemDoc } from "../api/types";
 import type { ClientPolicyV2 as ClientPolicy } from "../api/wire";
@@ -58,7 +58,7 @@ import { useListedNow } from "./Staleness";
 import { clampClipboardClearSeconds } from "./policyclamp";
 import { Settings } from "./Settings";
 import type { DeletionEnd, DeletionTrack } from "./DeleteAccount";
-import { BrandSigil, Wordmark } from "./Sigil";
+import { BrandSigil, EmptySigil, Wordmark } from "./Sigil";
 import { friendlyError, Sharing, UnfinishedMoves, withdrawnText } from "./Sharing";
 import { Empty, EmptyInStrip } from "./Empty";
 import { estimateStrength } from "./strength";
@@ -85,6 +85,7 @@ import {
 import { fill, RESEND_DELETE_ASK,RESEND_DELETE_ASK_KEEP, RESEND_DELETE_ASK_NOW, RESEND_DELETE_ASK_UNNAMED, RESEND_DELETE_MADE, RESEND_DELETE_MADE_UNNAMED, MOVE_STORED_COPIED, MOVE_STORED_COPY,MOVE_STORED_LATE, MOVE_STORED_NOTHING_LATE, MOVE_DELETED_OUTSIDE, MOVE_STORED_UNSEEN, MOVE_UNNAMED_OLD, MOVE_UNNAMED_VAULT, MOVE_WAITING_READ_ONLY, MOVE_WAITING_REFUSED, IMPORT_TOTP_DIFFERS, IMPORT_TOTP_DIFFERS_PREVIEW, IMPORT_DONE_SOME_REFUSED, IMPORT_DONE_SOME_REFUSED_ONE, IMPORT_DONE_NONE_ADDED, IMPORT_REFUSED_ROWS, IMPORT_REFUSED_ROWS_ONE, IMPORT_REFUSED_BUCKET, MOVE_DISCARD_KEPT, ITEM_BROUGHT_BACK, ITEM_BROUGHT_BACK_MANY, ITEM_BROUGHT_BACK_UNNAMED, RESEND_DELETE_MADE_NO_DAY, RESEND_DELETE_MADE_UNNAMED_NO_DAY, ITEM_CLOSED, ITEM_CLOSED_EDITING, ITEM_CLOSED_EDITING_NOT_KEPT, ITEM_CLOSED_EDITING_SENT, EDITOR_VAULT_GONE } from "./copy";
 import { DELETED_PARKED_ONE, VAULT_OPTION_SHARED } from "./copy";
 import { PASSKEY_STAYS_COPY, PASSKEY_STAYS_MOVE } from "./copy";
+import { PANE_CHOOSE_ITEM } from "./copy";
 import { trashRestoreLeftOutText, versionRestoreLeftOutText } from "./copy";
 import { ITEM_REPLAY_SEE_EARLIER_VERSIONS, itemReplayNotice } from "./copy";
 import { ITEM_DELETE_REFUSED_MANY, ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME, ITEM_DELETE_REFUSED_ONE, ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME, ITEM_DELETE_REFUSED_UNNAMED, ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME } from "./copy";
@@ -437,6 +438,21 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     [],
   );
   const phoneWidth = usePhoneWidth();
+  // At 1024 px and wider the vault's page stands in two panes: the list, and beside it the open item, its editor or the
+  // diamond. Every other view, and Import and Export, keep one column.
+  const panes = useWideWidth() && view === "vault" && !importOpen && exportMode === null;
+  // The item pane is held under the sticky appbar: its height is measured into --appbar-h on the panes.
+  const [appbarH, setAppbarH] = useState(0);
+  useLayoutEffect(() => {
+    const bar = document.querySelector<HTMLElement>("header.appbar");
+    if (!panes || !bar) return;
+    const measure = () => setAppbarH(Math.round(bar.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(bar);
+    return () => seen.disconnect();
+  }, [panes]);
 
   // Audit F11: the tab title tracks the mounted view — it was the static <title>andvari</title>
   // for every place in the app, so a user with several tabs (and every AT that reads the title
@@ -750,6 +766,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
 
   const startNew = (type: "login" | "note" | "card") => {
     if (offerSavingRef.current !== null) return;
+    if (leaveEditorFirst()) return;
     closeLayers();
     setEditing(
       type === "login"
@@ -761,8 +778,21 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   };
 
   const openItem = (it: VaultItem) => {
+    if (leaveEditorFirst()) return;
     closeLayers();
     setSelected(it.itemId);
+  };
+
+  /**
+   * At 1024 px and wider the list stands beside an open editor, so a row, an add press, Import, Export or Trash can be
+   * pressed while the editor holds typed changes: the press goes to the editor's own cancel first ("Discard changes?"),
+   * as the nav buttons and the browser's Back do, and does nothing more. An unchanged editor simply closes with the
+   * press. Narrower, the editor stands alone and none of these presses is drawn beside it.
+   */
+  const leaveEditorFirst = (): boolean => {
+    if (editing === null || !editorDirty.current || editorBack.current === null) return false;
+    editorBack.current();
+    return true;
   };
 
   const save = async (doc: ItemDoc, newFiles: PendingUpload[], onProgress?: (done: number, total: number) => void, vaultId?: string) => {
@@ -898,8 +928,12 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
 
   // One row for BOTH list paths — the virtualizer below is a slicing layer over
   // this exact element, not a second row implementation (F56).
-  const renderRow = (it: VaultItem) => (
-    <button className="item" key={it.itemId} onClick={() => openItem(it)}>
+  // Beside the item pane the chosen row is marked (aria-current and the chosen look), and Enter on it presses the item's
+  // Edit, where the item pane offers one.
+  const renderRow = (it: VaultItem) => {
+    const chosen = panes && it.itemId === selected;
+    return (
+    <button className={chosen ? "item selected" : "item"} key={it.itemId} aria-current={chosen ? "true" : undefined} onKeyDown={chosen ? editByEnter : undefined} onClick={() => openItem(it)}>
       <KindTile doc={it.doc} />
       <span className="body">
         <div className="name">{shownName(it.doc.name) || "(untitled)"}</div>
@@ -921,7 +955,74 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
         <span className="tag vault-name" style={{ color: "var(--gold-text)" }}>{shownName(vaultNameById.get(it.vaultId) ?? "shared")}</span>
       )}
     </button>
-  );
+    );
+  };
+
+  /** Enter on the chosen row presses the item pane's Edit where that pane draws one (Detail draws it only where it may be
+   *  used, greyed while the generate offer's save runs), so the key opens nothing the press would not. */
+  const editByEnter = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== "Enter" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const edit = document.querySelector<HTMLButtonElement>(".pane-item button[data-item-edit]");
+    if (edit === null || edit.disabled) return;
+    e.preventDefault();
+    edit.click();
+  };
+
+  // Is an item (or its editor) open? Alone at narrow widths it stands in place of the list; at 1024 px and wider it
+  // stands in the item pane beside the list.
+  const itemOpen = !!((editing && (selected === null || current)) || current);
+
+  // The keys of the two panes. Up and Down move the choice through the list as a press of the next row would, where
+  // nothing has the focus, a row of the list has it, or the list's search field has it (it takes the focus when the vault
+  // opens under a mouse); never in another field, a menu or the item pane, whose keys are theirs. The chosen row then
+  // takes the focus. Esc leaves the editor through its own cancel, so typed changes are asked about first. While a dialog
+  // stands anywhere (the ask before showing or copying), every key is the dialog's.
+  const keyMoved = useRef(false);
+  useEffect(() => {
+    if (!panes) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      const at = e.target instanceof Element ? e.target : null;
+      if (at !== null && at.closest('[role="menu"]') !== null) return;
+      if (e.key === "Escape") {
+        if (editing === null) return;
+        e.preventDefault();
+        closeTop();
+        return;
+      }
+      if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || editing !== null || filtered.length === 0) return;
+      const free = at === null || at === document.body || at === document.documentElement || at.id === MAIN_ID || at.closest(".vault-list") !== null || at.matches(".toolbar > input");
+      if (!free) return;
+      e.preventDefault();
+      const now = filtered.findIndex((it) => it.itemId === selected);
+      const next = e.key === "ArrowDown" ? (now < 0 ? 0 : Math.min(now + 1, filtered.length - 1)) : now < 0 ? filtered.length - 1 : Math.max(now - 1, 0);
+      if (next === now) {
+        document.querySelector<HTMLElement>('.pane-list .item[aria-current="true"]')?.focus();
+        return;
+      }
+      keyMoved.current = true;
+      openItem(filtered[next]!);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
+  useLayoutEffect(() => {
+    if (!keyMoved.current) return;
+    keyMoved.current = false;
+    const row = document.querySelector<HTMLElement>('.pane-list .item[aria-current="true"]');
+    if (row !== null) {
+      row.focus();
+      return;
+    }
+    // A long list draws only the rows near the view (VirtualList): its chosen row's place is brought into view, where the
+    // row is then drawn; the next key moves on from the choice.
+    const index = filtered.findIndex((it) => it.itemId === selected);
+    const host = document.querySelector<HTMLElement>(".pane-list .vault-list--virtual")?.parentElement;
+    if (index < 0 || !host) return;
+    const top = host.getBoundingClientRect().top + index * STRIDE;
+    if (top < appbarH || top + ROW_H > window.innerHeight) window.scrollTo({ top: window.scrollY + top - appbarH - 16 });
+  }, [selected]);
 
   return (
     <div>
@@ -1171,53 +1272,12 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             onClose={() => { setImportOpen(false); refresh(); }}
             onDone={() => { setImportOpen(false); refresh(); }}
           />
-        ) : editing && (selected === null || current) ? (
-          <Editor
-            initial={editing}
-            policy={policy}
-            // A new item is offered the vaults it may go to now, at each render; with the personal vault the only one, no
-            // picker is drawn (the Editor draws one for more than one, or when the chosen vault is no longer offered).
-            vaultChoices={selected === null ? newItemVaultChoices : undefined}
-            dirtyRef={editorDirty}
-            startPassword={editorPassword ?? undefined}
-            onSave={save}
-            // Whose space a refused save filled: the vault it goes to, as save() resolves it (an edit keeps its vault).
-            ownsTarget={(picked) => {
-              const target = selected !== null ? editingVaultId : (picked ?? account.personalVaultId);
-              return target === null || target === undefined || target === account.personalVaultId || account.roleFor(target) === "owner";
-            }}
-            onCancel={() => { setEditing(null); setEditorPassword(null); setGenerateSaid(null); }}
-            backRef={editorBack}
-            store={store}
-            itemId={selected}
-          />
-        ) : current ? (
-          <>
-          {moveWaitingLine(current.vaultId)}
-          <Detail
-            // Keyed by the item: another item gets a Detail of its own, so an ask the old item started ends with it.
-            key={current.itemId}
-            item={current}
-            client={client}
-            store={store}
-            policy={policy}
-            readOnly={readOnlyCopy || account.roleFor(current.vaultId) === "reader" || store.moveDeleteWaiting(current.vaultId) || !store.mayWrite(current.vaultId)}
-            // With readOnly, true only where the vault's log alone keeps it from being written: the key works here and
-            // the member's role may write.
-            copyOut={!readOnlyCopy && account.roleFor(current.vaultId) !== "reader" && !store.moveDeleteWaiting(current.vaultId) && account.mayWrite(current.vaultId)}
-            vaultName={current.vaultId !== account.personalVaultId ? shownName(vaultNameById.get(current.vaultId) ?? "") || undefined : undefined}
-            moveTargets={newItemVaultChoices.filter((v) => v.vaultId !== current.vaultId)}
-            onUsed={() => usage.record(current.itemId)}
-            editWaits={offerSaving}
-            writesWait={offerSavingItem === current.itemId}
-            onEdit={() => { if (offerSavingRef.current !== null) return; const e = store.editItem(current.itemId); if (e) { setEditing(e.doc); setEditingVaultId(e.vaultId); setEditingRev(e.rev); } }}
-            onDelete={() => remove(current.itemId)}
-            onMoved={() => { leaveItem(); refresh(); }}
-            onBack={() => setSelected(null)}
-            onVersionRestored={(leftOutLine) => { setVersionLeftOutLine(leftOutLine); setSelected(null); }}
-          />
-          </>
         ) : (
+          // One tree at every width, so that nothing is drawn anew when the window crosses 1024 px (an editor keeps what
+          // was typed in it): narrower, the list or the open item stands alone; wider, the two stand side by side.
+          <div className={panes ? "panes" : undefined} style={panes ? ({ "--appbar-h": `${appbarH}px` } as CSSProperties) : undefined}>
+            {(panes || !itemOpen) && (
+              <div className="pane-list">
           <>
             {closedLine !== null && <div className="msg info" style={{ display: "block", marginTop: 12 }} role="status" data-testid="item-closed">{closedLine}</div>}
             {versionLeftOutLine !== null && <div className="msg info" style={{ display: "block", marginTop: 12 }} role="status">{versionLeftOutLine}</div>}
@@ -1225,8 +1285,9 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             <div className="toolbar">
               <input aria-label="Search vault" placeholder="Search vault…" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus={finePointer} />
               {/* §4.4: a read-only copy (a forked pin, a session the server ended) is read, copied from and exported;
-                  nothing is written, so it offers no add and no import (the walk's C16 and C18 still showed them). */}
-              {phoneWidth ? (
+                  nothing is written, so it offers no add and no import (the walk's C16 and C18 still showed them).
+                  At phone width, and in the list pane of the two panes, the three add buttons are one "+ New" menu. */}
+              {phoneWidth || panes ? (
                 !readOnlyCopy && <AddMenu disabled={offerSaving} onNew={(type) => startNew(type)} />
               ) : (
                 <>
@@ -1237,9 +1298,19 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
               {CARD_CREATE_ENABLED && !readOnlyCopy && <button className="ghost" disabled={offerSaving} onClick={() => startNew("card")}>+ Card</button>}
                 </>
               )}
+              {/* At phone width Import, the two exports and Trash fold under one "⋯" press, so the toolbar keeps one row. */}
+              {phoneWidth ? (
+                <MoreMenu
+                  onImport={readOnlyCopy ? null : () => { closeLayers(); setImportOpen(true); }}
+                  onBackup={() => { closeLayers(); setExportMode("backup"); }}
+                  onCsv={() => { closeLayers(); setExportMode("csv"); }}
+                  onTrash={() => { closeLayers(); setView("trash"); }}
+                />
+              ) : (
+                <>
               {/* Import/Export shrank to icons in the trash cluster so
                   the + buttons are the toolbar's only labeled actions; Health moved to the nav. */}
-              {!readOnlyCopy && <button type="button" className="ghost" aria-label="Import" title="Import" onClick={() => { closeLayers(); setImportOpen(true); }}>
+              {!readOnlyCopy && <button type="button" className="ghost" aria-label="Import" title="Import" onClick={() => { if (leaveEditorFirst()) return; closeLayers(); setImportOpen(true); }}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ verticalAlign: "-2px" }}>
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
@@ -1247,8 +1318,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
               {/* The two export destinations live under one menu so the toolbar can't crush the
                   search box. Rendered whenever unlocked (§5.4.2 — the origin gate is gone). */}
               <ExportMenu
-                onBackup={() => { closeLayers(); setExportMode("backup"); }}
-                onCsv={() => { closeLayers(); setExportMode("csv"); }}
+                onBackup={() => { if (leaveEditorFirst()) return; closeLayers(); setExportMode("backup"); }}
+                onCsv={() => { if (leaveEditorFirst()) return; closeLayers(); setExportMode("csv"); }}
               />
               {/* DN-2: the Trash entry point — a small icon here instead of a main-nav item.
                   Mirrors navBtn's layer-clearing so it behaves like navigation, not a layer. */}
@@ -1257,12 +1328,14 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
                 className="ghost"
                 aria-label="Trash"
                 title="Trash"
-                onClick={() => { closeLayers(); setView("trash"); }}
+                onClick={() => { if (leaveEditorFirst()) return; closeLayers(); setView("trash"); }}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ verticalAlign: "-2px" }}>
                   <path d="M3 6h18" /><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M10 11v6M14 11v6" />
                 </svg>
               </button>
+                </>
+              )}
             </div>
             {/* Sort + facet row. Hidden while the vault is empty —
                 there is nothing to arrange. The vault select only appears once a second vault
@@ -1309,6 +1382,71 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
               <div className="list vault-list">{filtered.map(renderRow)}</div>
             )}
           </>
+              </div>
+            )}
+            {(panes || itemOpen) && (
+              <div className="pane-item">
+                {/* The item's own column inside the pane, at most today's item column wide (the stylesheet). */}
+                <div className="pane-body">
+                {editing && (selected === null || current) ? (
+          <Editor
+            initial={editing}
+            policy={policy}
+            // A new item is offered the vaults it may go to now, at each render; with the personal vault the only one, no
+            // picker is drawn (the Editor draws one for more than one, or when the chosen vault is no longer offered).
+            vaultChoices={selected === null ? newItemVaultChoices : undefined}
+            dirtyRef={editorDirty}
+            startPassword={editorPassword ?? undefined}
+            onSave={save}
+            // Whose space a refused save filled: the vault it goes to, as save() resolves it (an edit keeps its vault).
+            ownsTarget={(picked) => {
+              const target = selected !== null ? editingVaultId : (picked ?? account.personalVaultId);
+              return target === null || target === undefined || target === account.personalVaultId || account.roleFor(target) === "owner";
+            }}
+            onCancel={() => { setEditing(null); setEditorPassword(null); setGenerateSaid(null); }}
+            backRef={editorBack}
+            store={store}
+            itemId={selected}
+          />
+        ) : current ? (
+          <>
+          {moveWaitingLine(current.vaultId)}
+          <Detail
+            // Keyed by the item: another item gets a Detail of its own, so an ask the old item started ends with it.
+            key={current.itemId}
+            item={current}
+            client={client}
+            store={store}
+            policy={policy}
+            readOnly={readOnlyCopy || account.roleFor(current.vaultId) === "reader" || store.moveDeleteWaiting(current.vaultId) || !store.mayWrite(current.vaultId)}
+            // With readOnly, true only where the vault's log alone keeps it from being written: the key works here and
+            // the member's role may write.
+            copyOut={!readOnlyCopy && account.roleFor(current.vaultId) !== "reader" && !store.moveDeleteWaiting(current.vaultId) && account.mayWrite(current.vaultId)}
+            vaultName={current.vaultId !== account.personalVaultId ? shownName(vaultNameById.get(current.vaultId) ?? "") || undefined : undefined}
+            moveTargets={newItemVaultChoices.filter((v) => v.vaultId !== current.vaultId)}
+            onUsed={() => usage.record(current.itemId)}
+            editWaits={offerSaving}
+            writesWait={offerSavingItem === current.itemId}
+            onEdit={() => { if (offerSavingRef.current !== null) return; const e = store.editItem(current.itemId); if (e) { setEditing(e.doc); setEditingVaultId(e.vaultId); setEditingRev(e.rev); } }}
+            onDelete={() => remove(current.itemId)}
+            onMoved={() => { leaveItem(); refresh(); }}
+            // Beside the list (two panes) the item has no way back to it: the list stands there already.
+            onBack={panes ? undefined : () => setSelected(null)}
+            onVersionRestored={(leftOutLine) => { setVersionLeftOutLine(leftOutLine); setSelected(null); }}
+          />
+          </>
+        ) : filtered.length > 0 ? (
+                  // Nothing chosen while the list shows items (two panes only): the diamond over one line. With nothing
+                  // listed the pane stays empty, the list's own line saying why.
+                  <div className="pane-empty">
+                    <EmptySigil size={44} />
+                    <p>{PANE_CHOOSE_ITEM}</p>
+                  </div>
+                ) : null}
+                </div>
+              </div>
+            )}
+          </div>
         )}
         </OpenItemGuard.Provider>
       </main>
@@ -1888,12 +2026,13 @@ function ExportMenu({ onBackup, onCsv }: { onBackup: () => void; onCsv: () => vo
   );
 }
 
-/** At phone width the three add buttons fold under one: "+ Login" opens a menu of the kinds, so the toolbar keeps one
- *  row under the search. [disabled]: drawn greyed, and it opens no menu. */
+/** At phone width the three add buttons fold under one: "+ New" (spoken "New item") opens a menu of the kinds, so the
+ *  toolbar keeps one row under the search. [disabled]: drawn greyed, and it opens no menu. */
 function AddMenu({ onNew, disabled = false }: { onNew: (type: "login" | "note" | "card") => void; disabled?: boolean }) {
   return (
     <ToolMenu
-      trigger="+ Login"
+      trigger="+ New"
+      label="New item"
       disabled={disabled}
       items={[
         { text: "+ Login", run: () => onNew("login") },
@@ -1904,19 +2043,45 @@ function AddMenu({ onNew, disabled = false }: { onNew: (type: "login" | "note" |
   );
 }
 
-/** True while the window is at phone width (the stylesheet's `max-width: 560px` block). */
-function usePhoneWidth(): boolean {
-  const query = "(max-width: 560px)";
-  const [phone, setPhone] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches);
+/** At phone width today's Import, its two exports and Trash fold under one "⋯" press (spoken "More"), in the toolbar's
+ *  order, so the toolbar keeps one row under the search. [onImport] null: no import is offered (a read-only copy). */
+function MoreMenu({ onImport, onBackup, onCsv, onTrash }: { onImport: (() => void) | null; onBackup: () => void; onCsv: () => void; onTrash: () => void }) {
+  return (
+    <ToolMenu
+      trigger="⋯"
+      label="More"
+      items={[
+        ...(onImport ? [{ text: "Import", run: onImport }] : []),
+        { text: "Back up vault…", run: onBackup },
+        { text: "Export for another password manager…", run: onCsv },
+        { text: "Trash", run: onTrash },
+      ]}
+    />
+  );
+}
+
+/** True while the window matches the width [query], following it as the window changes. */
+function useWidthQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia(query);
-    const onChange = () => setPhone(mq.matches);
+    const onChange = () => setMatches(mq.matches);
     onChange();
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, []);
-  return phone;
+  }, [query]);
+  return matches;
+}
+
+/** True while the window is at phone width (the stylesheet's `max-width: 560px` block). */
+function usePhoneWidth(): boolean {
+  return useWidthQuery("(max-width: 560px)");
+}
+
+/** True while the window is wide (the stylesheet's `min-width: 1024px` block): the vault's page stands in two panes. */
+function useWideWidth(): boolean {
+  return useWidthQuery("(min-width: 1024px)");
 }
 
 /** A toolbar button that opens a menu of [items]: [trigger] is drawn in the button, [label] (when the trigger is only
@@ -2009,7 +2174,7 @@ export function detailUris(uris: string[] | undefined): string[] {
  * press that writes this item (Delete, Restore of an earlier version, Move or Copy to a vault) is drawn greyed and its
  * action does nothing, as while the generate offer's save of this item runs; Show and Copy of a value stay.
  */
-export function Detail({ item, client, store, policy, readOnly, copyOut, vaultName, moveTargets, editWaits = false, writesWait = false, onUsed, onEdit, onDelete, onMoved, onBack, onVersionRestored }: { item: VaultItem; client: ApiClient; store: VaultStore; policy: ClientPolicy | null; readOnly: boolean; copyOut: boolean; vaultName?: string; moveTargets: VaultInfo[]; editWaits?: boolean; writesWait?: boolean; onUsed: () => void; onEdit: () => void; onDelete: () => Promise<void>; onMoved: () => void; onBack: () => void; onVersionRestored?: (leftOutLine: string | null) => void }) {
+export function Detail({ item, client, store, policy, readOnly, copyOut, vaultName, moveTargets, editWaits = false, writesWait = false, onUsed, onEdit, onDelete, onMoved, onBack, onVersionRestored }: { item: VaultItem; client: ApiClient; store: VaultStore; policy: ClientPolicy | null; readOnly: boolean; copyOut: boolean; vaultName?: string; moveTargets: VaultInfo[]; editWaits?: boolean; writesWait?: boolean; onUsed: () => void; onEdit: () => void; onDelete: () => Promise<void>; onMoved: () => void; onBack?: () => void; onVersionRestored?: (leftOutLine: string | null) => void }) {
   const shownNow = useStillShown();
   // §2.3 clamp (B1-1): a server-declared clipboard window is honored only inside [1, 300 s].
   const clearSecs = clampClipboardClearSeconds(policy?.clipboardClearSeconds ?? 30);
@@ -2085,7 +2250,8 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
           which field was copied ("password copied", "code copied", …). */}
       <Announcer text={wipeStuck ? CLIPBOARD_NOT_CLEARED : copyErr ? CLIPBOARD_FAILED : flash ? `${flash} copied` : ""} />
       {asking.dialog}
-      <BackLink label="Back to vault" onClick={onBack} />
+      {/* No [onBack] (the vault's two panes): the list stands beside the item, and no link leads back to it. */}
+      {onBack && <BackLink label="Back to vault" onClick={onBack} />}
       {/* ux-error--2: the visible half of the copy-failure surface — same canon sentence the
           extension popup shows on its toClipboard catch. */}
       {copyErr && <Msg kind="err">{CLIPBOARD_FAILED}</Msg>}
@@ -2213,7 +2379,7 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
 
       {(doc.attachments?.length ?? 0) > 0 && <AttachmentList item={item} store={store} />}
 
-      <ItemHistory key={item.itemId} item={item} store={store} readOnly={readOnly} restoreWaits={writesWait} onRestored={(leftOutLine) => { if (onVersionRestored) onVersionRestored(leftOutLine); else onBack(); }} />
+      <ItemHistory key={item.itemId} item={item} store={store} readOnly={readOnly} restoreWaits={writesWait} onRestored={(leftOutLine) => { if (onVersionRestored) onVersionRestored(leftOutLine); else onBack?.(); }} />
 
       {/* A reader-role member cannot edit/delete/attach — the push would be denied. */}
       {!readOnly && (
@@ -2238,7 +2404,8 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
               </>
             ) : (
               <>
-                <button className="primary" disabled={editWaits} onClick={onEdit}>Edit</button>
+                {/* data-item-edit: Enter on the vault list's chosen row presses this Edit (the two panes). */}
+                <button className="primary" data-item-edit="" disabled={editWaits} onClick={onEdit}>Edit</button>
                 <div className="spacer" />
                 <button className="ghost" disabled={writesWait} onClick={() => { if (!writesWait) setDeleting(true); }} style={{ color: "var(--danger)" }}>Delete</button>
               </>

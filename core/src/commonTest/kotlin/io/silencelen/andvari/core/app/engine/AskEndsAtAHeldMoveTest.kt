@@ -168,7 +168,7 @@ class AskEndsAtAHeldMoveTest {
         val bank = w.saveBank()
         w.app.lock()
         val fill = assertNotNull(w.app as? UnlockForFilling)
-        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(assertNotNull(w.app.snapshot.locked), RestoredStopRig.STRONG), "the rig: the fill unlock")
+        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(assertNotNull(w.app.snapshot.locked), RestoredStopRig.STRONG, null), "the rig: the fill unlock")
         w.followAHeldMove()
         w.finishTheMoveAndUnlock()
         val picked = ArrayList<FillCredential?>()

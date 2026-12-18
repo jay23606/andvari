@@ -272,8 +272,9 @@ class IphoneItemHiddenFieldsTest {
             return ids
         }
         assertEquals(
-            back + listOf(IphoneItemRows.HEALTH_STRENGTH, IphoneItemRows.HEALTH_USED, IphoneItemRows.USERNAME, IphoneItemRows.USERNAME + ".value", "${IphoneItemRows.USERNAME}.copy.${b.login}") + secretIds(IphoneItemRows.PASSWORD_ROW, b.login) +
-                listOf(IphoneItemRows.ADDRESS + ".0", IphoneItemRows.ADDRESS + ".0.value", "${IphoneItemRows.ADDRESS}.0.open.${b.login}", "${IphoneItemRows.ADDRESS}.0.copy.${b.login}") + tail(b.login),
+            back + listOf(IphoneItemRows.USERNAME, IphoneItemRows.USERNAME + ".value", "${IphoneItemRows.USERNAME}.copy.${b.login}") + secretIds(IphoneItemRows.PASSWORD_ROW, b.login) +
+                listOf(IphoneItemRows.ADDRESS + ".0", IphoneItemRows.ADDRESS + ".0.value", "${IphoneItemRows.ADDRESS}.0.open.${b.login}", "${IphoneItemRows.ADDRESS}.0.copy.${b.login}") +
+                listOf(IphoneItemRows.STATUS_GAP, IphoneItemRows.HEALTH_STRENGTH, IphoneItemRows.HEALTH_USED, IphoneItemRows.STATUS_END) + tail(b.login),
             page(b.login),
         )
         assertEquals(

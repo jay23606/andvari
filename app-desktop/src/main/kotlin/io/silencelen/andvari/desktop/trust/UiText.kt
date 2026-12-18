@@ -141,6 +141,11 @@ internal fun waitText(seconds: Int): UiText = when {
 internal fun reusedLine(others: Int): UiText =
     if (others == 1) UiText.ph(Placeholder.HEALTH_REUSED_ONE) else UiText.ph(Placeholder.HEALTH_REUSED, others.toString())
 
+internal fun breachedLine(count: Long): UiText =
+    if (count == 1L) UiText.ph(Placeholder.HEALTH_BREACHED_ONE) else UiText.ph(Placeholder.HEALTH_BREACHED, count.toString())
+
+internal fun breachedLine(count: Int): UiText = breachedLine(count.toLong())
+
 /**
  * Every string of the new path the design does not give. Each is shown as `⟦gloss⟧`; the gloss says what the string
  * is for and is not proposed wording. Names are the Android
@@ -166,6 +171,9 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     EMAIL_FIELD("email address", words = "Email address"),
     PASSWORD_FIELD("master password", words = "Master password"),
     NEW_PASSWORD_FIELD("new master password", words = "New master password"),
+    ACCOUNT_LINE_SPOKEN("the account line as a screen reader says it, never shown (the account's email, whole)", words = "Account, {0}"),
+    SERVER_LINE_SPOKEN("the server line as a screen reader says it, never shown (the server's full address, whole)", words = "Server, {0}"),
+    PASSWORD_FIELD_DESCRIBED("the master password field's description, never shown (the email, then the full address)", words = "Account, {0}, Server, {1}"),
     NEW_PASSWORD_AGAIN_FIELD("new master password again", words = "Type it again"),
     PASSWORDS_DIFFER("the two passwords differ", words = "The two passwords don't match."),
     STRENGTH_TOO_WEAK("strength line below the master-password floor (the strength word)", words = "Too weak for a master password ({0}). Make it longer, or mix upper- and lower-case letters, digits and symbols."),
@@ -538,6 +546,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     /** The line for one beside [HEALTH_REUSED] (the phone's own, from the same wording), chosen by [reusedLine]. */
     HEALTH_REUSED_ONE("also used by one other login", words = "Also used by 1 other login"),
     HEALTH_BREACHED("seen in breaches", words = "Seen in {0} breaches"),
+    HEALTH_BREACHED_ONE("seen in one breach", words = "Seen in 1 breach"),
     HEALTH_STRENGTH("strength of its password", words = "Password strength: {0}"),
     HEALTH_LAST_USED("last used on", words = "Last used {0}"),
     HEALTH_DUPLICATES("duplicates for", words = "Possible duplicates for {0}"),
@@ -702,7 +711,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     VAULT_ACCEPT_OWNERSHIP("accept ownership", words = "Become the owner"),
     VAULT_CANCEL_OFFER("cancel the offer", words = "Cancel the offer"),
     VAULT_MEMBERS("members", words = "Members"),
-    VAULT_MEMBERS_OF("members of", words = "Members of “{0}”"),
+    VAULT_MEMBERS_OF("members of", words = "Members of {0}"),
     VAULT_REMOVE_MEMBER("remove", words = "Remove"),
     VAULT_OFFER_OWNERSHIP("offer ownership", words = "Make owner"),
     VAULT_ADD_MEMBER("add someone", words = "Add someone"),
@@ -1102,10 +1111,11 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     ITEM_EXPIRY("expiry", words = "Expiry"),
     ITEM_EXPIRED("expired", words = "Expired"),
     EDITOR_CANCEL("cancel", words = "Cancel"),
-    EDITOR_DISCARD_TITLE("discard changes?", words = "Discard your changes?"),
-    EDITOR_DISCARD_BODY("anything typed in this editor will be lost", words = "What you typed here hasn't been saved and will be lost."),
+    EDITOR_DISCARD_TITLE("leave without saving?", words = "Leave without saving?"),
+    EDITOR_DISCARD_BODY("if anything changed in this editor, it isn't saved", words = "If you changed anything here, it won't be saved."),
     EDITOR_KEEP_EDITING("keep editing", words = "Keep editing"),
-    EDITOR_DISCARD("discard", words = "Discard"),
+    EDITOR_DISCARD("leave without saving", words = "Leave"),
+    ITEM_PANE_EMPTY("nothing selected: choose an item", words = "Choose an item to see it here."),
     IMPORT_PASSWORDS("import passwords", words = "Import passwords"),
     BACKUP_TITLE("vault backup", words = "Vault backup"),
     ACCOUNT_TITLE("this account", words = "This account"),

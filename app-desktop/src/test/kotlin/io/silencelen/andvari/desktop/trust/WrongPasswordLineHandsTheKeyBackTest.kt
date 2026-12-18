@@ -221,7 +221,7 @@ class WrongPasswordLineHandsTheKeyBackTest {
             assertTrue(s.w.field().config.getOrNull(SemanticsProperties.Password) != null, "the field is still a password field")
             assertEquals(listOf(MASK_CHAR.toString()), s.w.fieldsHold(), "no other field received the key")
             assertEquals(1, s.w.drawing(s.line).size, "the line still stands")
-            assertEquals(listOf(s.line), s.w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the line is still the field's description")
+            assertEquals(listOf(s.line, lockNaming(assertNotNull(s.api.snapshot.locked)).described), s.w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the line is still first in the field's description")
         } finally {
             s.w.close()
         }

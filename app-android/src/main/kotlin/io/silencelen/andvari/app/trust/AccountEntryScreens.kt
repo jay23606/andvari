@@ -205,8 +205,9 @@ internal fun SignInServerScreen(model: TrustModel, s: AppSnapshot, screen: Entry
 }
 
 /**
- * The password screen (§4.4): it names the account, the instance and its origin — "Master password for {email} on
- * {name} ({origin})" — from the address as it is typed. The two-step code is asked on the same screen once the
+ * The password screen (section 4.4): the email is a field of its own here, so only the server line is drawn above it (the
+ * full origin, never the server's own name), and the password field is described by the address as it is typed and
+ * the server. The two-step code is asked on the same screen once the
  * server said so; the password is not sent again with it.
  */
 @Composable
@@ -215,11 +216,11 @@ internal fun SignInScreen(model: TrustModel, s: AppSnapshot, screen: EntryScreen
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     AuthColumn {
-        Title(signInTitle(screen, email))
-        InstanceName(screen.prompt.instance)
+        Title(UiText.of(CopyKey.SIGN_IN_PASSWORD))
+        TwoQuietLines(signInNaming(screen, email))
         Field(UiText.ph(Placeholder.EMAIL_FIELD), email, KeyboardType.Email) { email = it }
         if (!screen.codeNeeded) {
-            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password) { password = it }
+            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password, description = signInNaming(screen, email).fieldDescription) { password = it }
             Main(UiText.of(CopyKey.SERVER_SIGN_IN), enabled = email.isNotBlank() && password.isNotEmpty() && !s.busy, busy = s.busy) {
                 val typed = password
                 model.run({ entry.submitSignIn(screen, email.trim(), typed) }) { password = "" }
@@ -239,10 +240,6 @@ internal fun SignInScreen(model: TrustModel, s: AppSnapshot, screen: EntryScreen
         BackRow(model, s)
     }
 }
-
-/** The sign-in screen's title: [CopyKey.MASTER_PASSWORD_FOR] once an address is typed, else the instance alone names it. */
-internal fun signInTitle(screen: EntryScreen.SignIn, typedEmail: String): UiText =
-    if (typedEmail.isBlank()) UiText.of(CopyKey.SIGN_IN_PASSWORD) else UiText.of(screen.prompt.titleFor(typedEmail.trim()))
 
 /** §8.7: the account requires new devices to be linked. Core's keys are reserved; they show the approved words. */
 @Composable

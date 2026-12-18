@@ -46,7 +46,7 @@ class AutofillUnlockMakesNoKitTest {
         assertEquals(AppPhase.LOCKED, fake.snapshot.phase)
 
         // The autofill window: the person types the master password.
-        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD) })
+        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD, null) })
         m.onSnapshot(fake.snapshot)
         assertEquals(AppPhase.UNLOCKED, fake.snapshot.phase, "open for filling")
         assertFalse(fake.snapshot.entry is EntryScreen.Kit, "no kit made where no window can show it")
@@ -73,7 +73,7 @@ class AutofillUnlockMakesNoKitTest {
         val fake = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.LOCKED)
         val m = TrustModel(fake, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { 0L })
         m.onSnapshot(fake.snapshot)
-        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD) })
+        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD, null) })
         assertFalse(assertNotNull(fake.snapshot.account).kitDueAtOpening)
         m.openedAsTheApp()
         assertEquals(AppPhase.UNLOCKED, fake.snapshot.phase, "a kit already confirmed: the vault the window opened stays open")
@@ -82,9 +82,9 @@ class AutofillUnlockMakesNoKitTest {
     @Test
     fun theWindowAsksForTheUnlockForFillingAndOnlyAndvarisOwnWindowLocksForTheKit() {
         val overlay = main("autofill/AutofillUnlockActivity.kt").substringAfter("internal suspend fun overlayUnlock(").substringBefore("\n\n")
-        assertTrue(overlay.indexOf("(api as? UnlockForFilling)?.unlockForFilling(locked, password)") in 0 until overlay.indexOf("FastUnlock"), "the unlock for filling first")
+        assertTrue(overlay.indexOf("(api as? UnlockForFilling)?.unlockForFilling(locked, password, requester)") in 0 until overlay.indexOf("FastUnlock"), "the unlock for filling first")
         val unlockAndFinish = main("autofill/AutofillUnlockActivity.kt").substringAfter("private fun unlockAndFinish(").substringBefore("\n    }\n")
-        assertTrue("overlayUnlock(model.api, locked, password)" in unlockAndFinish, "the window's password unlock goes through it")
+        assertTrue("overlayUnlock(model.api, locked, password, requester = fillRequester(form))" in unlockAndFinish, "the window's password unlock goes through it")
         // The lock for the kit is the activity's own start (TrustApp is MainActivity's), not the process's, which the
         // autofill window shares: the window's own start never locks what it just opened.
         val app = main("trust/TrustApp.kt").substringAfter("fun TrustApp(").substringBefore("\n}\n")

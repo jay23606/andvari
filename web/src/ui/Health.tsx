@@ -3,6 +3,7 @@ import { ApiClient } from "../api/client";
 import { type ItemMarks, hasTotp } from "../vault/itemclosed";
 import type { VaultItem, VaultStore } from "../vault/store";
 import { duplicateClusters, type DuplicateCluster, type RoleFor } from "./duplicates";
+import { healthBreachedLine, healthReusedLine } from "./copy";
 import { Announcer, Msg } from "./Msg";
 import { ago } from "./format";
 import { clampClipboardClearSeconds } from "./policyclamp";
@@ -257,7 +258,7 @@ export function Health({ items: given, client, userId, onOpenItem, store, onChan
           contract below; failures already speak through role="alert" above. */}
       <Announcer text={scanMsg} />
 
-      <div className="tiles">
+      <div className="tiles health-tiles">
         <Tile label="Logins" value={String(rows.length)} />
         <Tile label="Weak" value={String(weak)} tone={weak > 0 ? "bad" : "good"} />
         <Tile label="Reused" value={String(reused)} tone={reused > 0 ? "bad" : "good"} />
@@ -338,14 +339,25 @@ export function Health({ items: given, client, userId, onOpenItem, store, onChan
                         {r.name}
                       </button>
                     </td>
-                    {/* data-label carries the column's header word, which a stacked entry at phone width shows
-                        before each value (styles.css) when the header row is not drawn. A stacked entry leaves out
-                        (phone-omit) the reuse part where nothing is reused and the breach part where none is known;
-                        the wide table still says "no" and "—" in their columns. */}
+                    {/* At phone width (styles.css) the cells marked data-label make one line, as the apps' entry
+                        reads: the strength, then the reuse and the breaches, each after a dot. Where a cell has
+                        different words at each width, both are drawn and the stylesheet shows one: wide-part, the
+                        table's own words in its column, or phone-part, the apps' words. The line leaves out
+                        (phone-omit) the reuse part where nothing is reused and the breach part unless a scan found
+                        some; the wide table still says "no", "—" and "none" in their columns. */}
                     <td data-label="Strength"><StrengthTag score={r.strength} /></td>
-                    <td data-label="Reused" className={r.reused > 0 ? undefined : "phone-omit"}>{r.reused > 0 ? <span className="tone-bad">{r.reused} other{r.reused > 1 ? "s" : ""}</span> : <span className="muted">no</span>}</td>
+                    <td data-label="Reused" className={r.reused > 0 ? undefined : "phone-omit"}>
+                      {r.reused > 0 ? (
+                        <span className="tone-bad">
+                          <span className="wide-part">{r.reused} other{r.reused > 1 ? "s" : ""}</span>
+                          <span className="phone-part">{healthReusedLine(r.reused)}</span>
+                        </span>
+                      ) : (
+                        <span className="muted">no</span>
+                      )}
+                    </td>
                     <td className="totp-cell">{r.hasTotp ? "yes" : <span className="muted">no</span>}</td>
-                    <td data-label="Breaches" className={breachKnown ? undefined : "phone-omit"}>
+                    <td data-label="Breaches" className={breachKnown && count > 0 ? undefined : "phone-omit"}>
                       {!breachKnown ? (
                         // Absent from the map after a scan (added/restored since, or the range
                         // failed) OR present at a different rev (edited since — H26) means
@@ -353,7 +365,10 @@ export function Health({ items: given, client, userId, onOpenItem, store, onChan
                         // Android twin's rule).
                         <span className="muted">—</span>
                       ) : count > 0 ? (
-                        <span className="tone-bad">{count.toLocaleString()}</span>
+                        <span className="tone-bad">
+                          <span className="wide-part">{count.toLocaleString()}</span>
+                          <span className="phone-part">{healthBreachedLine(count)}</span>
+                        </span>
                       ) : (
                         <span className="tone-good">none</span>
                       )}

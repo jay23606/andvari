@@ -60,7 +60,7 @@ class ItemLinesTest {
         assertTrue(view.contains("c.itemHealth()[d.itemId]") && view.indexOf("c.vaultName(d.vaultId)") < view.indexOf("HealthLine(h)") && view.indexOf("HealthLine(h)") < view.indexOf("SecretRow(Placeholder.ITEM_PASSWORD"), view)
         // The current phone app's line: strength (the error tone when weak), reused and breaches in the error tone.
         val drawn = body(items, "internal fun HealthLine(")
-        for (part in listOf("Placeholder.HEALTH_STRENGTH, h.strength", "if (h.weak) warn else quiet", "if (h.reused > 0)", "reusedLine(h.reused)", "Placeholder.HEALTH_BREACHED", "Placeholder.HEALTH_LAST_USED")) {
+        for (part in listOf("Placeholder.HEALTH_STRENGTH, h.strength", "if (h.weak) warn else quiet", "if (h.reused > 0)", "reusedLine(h.reused)", "breachedLine(it)", "Placeholder.HEALTH_LAST_USED")) {
             assertTrue(drawn.contains(part), part)
         }
     }

@@ -112,7 +112,7 @@ class DrawAfterChangeWaitsTest {
 
     private companion object {
         /** The picture tests that press or step one window and draw it again. */
-        val PICTURES = listOf("DemoVaultPicturesTest.kt", "KitCheckPicturesTest.kt", "PeopleListAndRemovePicturesTest.kt")
+        val PICTURES = listOf("DemoVaultPicturesTest.kt", "KitCheckPicturesTest.kt", "LookPicturesTest.kt", "PeopleListAndRemovePicturesTest.kt")
 
         /**
          * [text] with every comment and the inside of every string and character blanked to spaces, line breaks kept, so

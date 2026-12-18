@@ -132,11 +132,16 @@ enum IdBreaks {
 
 /// Which rows are ids, told by what the row is, never by guessing at its words. A line in the fixed-width look, a shown
 /// field value in the fixed-width face and the vault list's second line are ids as a whole; those views say so
-/// themselves. The account lines below are sentences or lines that name the account and its server: the lock screen's
-/// title, and the kit page's line of its email and its line of the account a new kit is for. Every other title, line
-/// and value is plain words and keeps the system's breaking.
+/// themselves. The account lines below are sentences, lines or titles that name the account or its server: the lock
+/// screen's title; the kit page's line of its email and its line of the account a new kit is for; Settings' line of the
+/// account's email; the email on the page that asks for the code sent to it and on the page that asks the operator for
+/// help; the title of the page that replaces the password; and the header of the notice that the kit was wiped. Every
+/// other title, line and value is plain words and keeps the system's breaking.
 enum IdRows {
-    static let accountLines: Set<String> = ["lock.title", "vault.kit.email", "vault.kit.account"]
+    static let accountLines: Set<String> = [
+        "lock.title", "vault.kit.email", "vault.kit.account", "vault.settings.email", "signUpCode.email",
+        "operatorHelp.email", "replacePassword.title", "frame.kitWiped.account",
+    ]
 
     static func isAccountLine(_ row: IphoneRow) -> Bool {
         accountLines.contains(RowNames.id(row))
@@ -188,14 +193,15 @@ struct IdFace {
 /// taken for an id (a value in the fixed-width face); otherwise (an account line) only the tokens that read as one, and
 /// its words and numbers keep the system's breaking. The text takes the whole width it is offered, and measures that
 /// width to know which parts of an id fit on one line; until it is measured, a part longer than six characters is taken
-/// not to fit. A screen reader hears [spoken] where it is given,
-/// else the text itself without any mark.
+/// not to fit. Where [upper], its words are written in upper case, as a section's header writes them. A screen reader
+/// hears [spoken] where it is given, else the text itself without any mark.
 struct RowIdWords: View {
     let text: IphoneText
     let face: IdFace
     var font: Font = .body
     var color: Color = Palette.ink
     var whole: Bool = false
+    var upper: Bool = false
     var spoken: String? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -208,7 +214,8 @@ struct RowIdWords: View {
     private static let unmeasuredLongest = 6
 
     var body: some View {
-        let plain = IdBreaks.plain(RowNames.words(text))
+        let words = RowNames.words(text)
+        let plain = IdBreaks.plain(upper ? words.uppercased() : words)
         drawnWords(IdBreaks.drawn(plain, whole: whole, fits: fits))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {

@@ -116,8 +116,8 @@ class IphoneBarPressTest {
         val NEW_ITEMS = listOf("login", "card", "note").map { "$NEW.$it" }
 
         /**
-         * The presses of Settings' first section and those that open Settings' cards, each with the symbol that leads its
-         * words in the rows.
+         * The presses of Settings' first section, those that open Settings' cards, the export of an encrypted backup and
+         * the press that opens the phone's AutoFill settings, each with the symbol that leads its words in the rows.
          */
         val SETTINGS_SYMBOLS = mapOf(
             IphoneVaultRows.SETTINGS_PAGES_SHARING to IphoneVaultRows.SYMBOL_PAGES_SHARING,
@@ -128,6 +128,8 @@ class IphoneBarPressTest {
             IphoneTwoStepRows.OPEN to IphoneTwoStepRows.SYMBOL_OPEN,
             IphoneDevicesRows.OPEN to IphoneDevicesRows.SYMBOL_OPEN,
             IphoneRecoveryRows.OPEN to IphoneRecoveryRows.SYMBOL_OPEN,
+            IphoneVaultRows.SETTINGS_BACKUP_BACKUP to IphoneVaultRows.SYMBOL_EXPORT_BACKUP,
+            IphoneAutofillRows.OPEN to IphoneAutofillRows.SYMBOL_OPEN,
         )
 
         /** The first screen's three choices, each with the symbol that leads its words in the rows. */

@@ -159,7 +159,7 @@ class QuickUnlockOnAnOpenAccountTest {
     }
 
     private val viaApp = Member { a, s -> a.quickUnlock(s) }
-    private val viaFilling = Member { a, s -> (a as UnlockForFilling).quickUnlockForFilling(s) }
+    private val viaFilling = Member { a, s -> (a as UnlockForFilling).quickUnlockForFilling(s, null) }
     private val members = listOf("the app's own quick unlock" to viaApp, "the quick unlock for filling" to viaFilling)
 
     private fun bounded(body: suspend () -> Unit) = runBlocking { withTimeout(60_000) { body() } }

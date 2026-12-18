@@ -9,10 +9,12 @@ import io.silencelen.andvari.core.app.QuickUnlockState
  * as the question in front of the vault's list asks it for the biometric the phone said
  * ([IphoneVaultRows.quickFrontQuestion]), else the state's own line ([stateLine]); the answer said at the card, in the
  * error look; then by the state: with it off,
- * Turn on ([IphoneActions.turnOnQuickUnlock]) and, only while it is offered now, a quiet Not now
+ * a quiet Turn on ([IphoneActions.turnOnQuickUnlock]) and, only while it is offered now, a quiet Not now
  * ([IphoneActions.quickUnlockNotNow]); with it on, a quiet Turn off ([IphoneActions.turnOffQuickUnlock]); where it cannot
- * be had or is not allowed, no press. It is drawn always, also where the sections that ask the server are left out, as
- * Android draws it. The platform's own prompt is the engine's: the card draws none.
+ * be had or is not allowed, no press. Turn on and Turn off lead with the symbol of the biometric the phone said, as the
+ * lock screen's quick unlock does ([IphoneLockRows.quickSymbol]), and with none where it said none. It is drawn always,
+ * also where the sections that ask the server are left out, as Android draws it. The platform's own prompt is the
+ * engine's: the card draws none.
  */
 internal object IphoneQuickUnlockRows {
     const val ROOT = "vault.settings.quick"
@@ -32,20 +34,21 @@ internal object IphoneQuickUnlockRows {
         return card(form, setting, s.busy, contentBusy, model.quickUnlockAwaited, said, actions, model.quickUnlockKind)
     }
 
-    /** The card; [kind]: the biometric the phone said, which the offer names. */
+    /** The card; [kind]: the biometric the phone said, which the offer names and whose symbol leads Turn on and Turn off. */
     fun card(
         form: IphoneForm, setting: QuickUnlockSetting, appBusy: Boolean, contentBusy: Boolean, awaited: Boolean, said: IphoneText?, actions: IphoneActions,
         kind: IphoneBiometryKind = IphoneBiometryKind.UNKNOWN,
     ): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
         val enabled = enabled(appBusy, contentBusy, awaited)
+        val symbol = IphoneLockRows.quickSymbol(kind)
         rows += IphoneRow.Title(TITLE, IphoneSentences.placeholder(IphonePlaceholder.QUICK_UNLOCK_TITLE), true, false)
         val line = if (setting.offerNow) IphoneSentences.placeholder(IphoneVaultRows.quickFrontQuestion(kind)) else stateLine(setting)
         rows += IphoneRow.Line(LINE, line, IphoneLineLook.PLAIN)
         said?.let { rows += IphoneRow.Line(SAID, it, IphoneLineLook.ERROR) }
         when (setting.state) {
             QuickUnlockState.OFF -> {
-                rows += form.press(TURN_ON, IphoneSentences.placeholder(IphonePlaceholder.TURN_ON), null, IphonePressStyle.SECOND, enabled, false, emptyList()) { _, run ->
+                rows += form.press(TURN_ON, IphoneSentences.placeholder(IphonePlaceholder.TURN_ON), null, IphonePressStyle.QUIET, enabled, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
                     actions.turnOnQuickUnlock { run.done() }
                 }
                 if (setting.offerNow) {
@@ -55,7 +58,7 @@ internal object IphoneQuickUnlockRows {
                     }
                 }
             }
-            QuickUnlockState.ON -> rows += form.press(TURN_OFF, IphoneSentences.placeholder(IphonePlaceholder.TURN_OFF), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+            QuickUnlockState.ON -> rows += form.press(TURN_OFF, IphoneSentences.placeholder(IphonePlaceholder.TURN_OFF), null, IphonePressStyle.QUIET, enabled, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
                 actions.turnOffQuickUnlock()
                 run.done()
             }

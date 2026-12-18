@@ -145,14 +145,19 @@ interface FastUnlock {
  * change that was not saved stays for the app's own next opening to tell.
  */
 interface UnlockForFilling {
-    suspend fun unlockForFilling(screen: LockedScreen, password: String): VaultUnlockResult
+    /**
+     * The master password unlock of the surface that only fills. A DONE is the yes for the one fill it was started for,
+     * bound to [requester]: only a pick by that requester takes it ([FillOnePick]). An unlock that names no requester
+     * covers no pick of [FillOnePick].
+     */
+    suspend fun unlockForFilling(screen: LockedScreen, password: String, requester: FillRequester?): VaultUnlockResult
 
     /**
      * The quick unlock of the surface that only fills: [AppApi.quickUnlock], with the same answers and the same refusals.
      * That surface reports no notice shown, so what its opening takes to say goes back when it closes. It reaches no account whose kit is not confirmed (quick unlock
-     * stays off until one is), so it makes no kit either.
+     * stays off until one is), so it makes no kit either. A DONE binds the one fill to [requester], as [unlockForFilling]'s does.
      */
-    suspend fun quickUnlockForFilling(screen: LockedScreen): QuickUnlockResult
+    suspend fun quickUnlockForFilling(screen: LockedScreen, requester: FillRequester?): QuickUnlockResult
 }
 
 interface AppApi {

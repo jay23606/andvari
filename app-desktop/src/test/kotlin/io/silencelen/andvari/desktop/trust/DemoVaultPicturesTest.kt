@@ -46,8 +46,8 @@ import kotlin.test.assertTrue
 /**
  * Pictures of the desktop's vault window holding one believable vault, for the product's store pages and website:
  * Jordan's account (`jordan@example.com`) with a personal vault and a shared "Home" vault, drawn from the fake app
- * interface with no server, in the dark theme at 1600 × 1000 pixels. The desktop shows an opened item in place of the
- * list, so the window is drawn twice: the list, then the Google login opened from its row.
+ * interface with no server, in the dark theme at 1600 x 1000 pixels, wide enough for the list and the opened item side
+ * by side, so the window is drawn twice: the list, then the Google login opened from its row with the list beside it.
  *
  * Every test run draws them: `app-desktop/build/desktop-screens/demo/8-vault-list.png` and `8-google-login.png`, each with
  * `<name>.lines.tsv` beside it listing every line of text in the picture, the lines still showing a placeholder (`⟦…⟧`)
@@ -116,7 +116,7 @@ class DemoVaultPicturesTest {
         // A press is made outside the scene: wait until the window draws what it changed before drawing the picture.
         fun settle(what: String, ready: (List<String>) -> Boolean) =
             Settle.screen(what, ::frames, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
-        val back = UiText.ph(Placeholder.BACK).shown()
+        val edit = UiText.ph(Placeholder.ITEM_EDIT_BUTTON).shown()
         try {
             val list = draw("8-vault-list")
             // The items by name, as far as the window's height reaches.
@@ -126,10 +126,10 @@ class DemoVaultPicturesTest {
             val row = nodes(merged = true)
                 .first { n -> n.config.getOrNull(SemanticsActions.OnClick) != null && n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Google" } }
             assertNotNull(row.config[SemanticsActions.OnClick].action).invoke()
-            settle("the Google login open in place of the list") { back in it && "Google" in it && "Amazon" !in it }
+            settle("the Google login open beside the list") { edit in it && it.count { l -> l == "Google" } >= 2 && "Amazon" in it }
             val detail = draw("8-google-login")
             assertTrue(detail.any { it == "Google" } && detail.any { DemoVault.EMAIL in it }, "the Google login is open: $detail")
-            assertTrue(detail.none { it == "Amazon" }, "the detail stands in place of the list: $detail")
+            assertTrue(detail.any { it == "Amazon" } && detail.count { it == "Google" } >= 2, "the detail stands beside the list, Google's row still drawn: $detail")
         } finally {
             scene.close()
         }
@@ -295,7 +295,6 @@ class DemoVaultPicturesTest {
                     n.config.getOrNull(SemanticsActions.OnClick) != null &&
                         (n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }).any { it == words }
                 }
-                val back = UiText.ph(Placeholder.BACK).shown()
                 val copy = UiText.ph(Placeholder.ITEM_COPY).shown()
                 val reveals = listOf(Placeholder.ITEM_PASSWORD, Placeholder.ITEM_CARD_NUMBER, Placeholder.ITEM_CARD_CODE)
                     .map { eyeButtonName(shown = false, UiText.ph(it)).shown() }
@@ -305,7 +304,7 @@ class DemoVaultPicturesTest {
                     draw("list-$theme")
                     val row = pressable(item).firstOrNull()
                     assertNotNull(row, "the list shows $item").config[SemanticsActions.OnClick].action?.invoke()
-                    settle("$theme: $item open in place of the list") { back in it && item in it }
+                    settle("$theme: $item open from its row") { copy in it && item in it }
                     val hidden = draw("$file-hidden-$theme")
                     assertTrue(hidden.any { it == item }, "$item is open: $hidden")
                     val before = copyPlaces()
@@ -375,7 +374,7 @@ class DemoVaultPicturesTest {
  * a shared vault with its members, and the items seeded as the vault content stores them (so a login's "last checked"
  * and its one-time code are set as a saved item holds them). The phone's pictures build the same vault.
  */
-private object DemoVault {
+internal object DemoVault {
     const val EMAIL = "jordan@example.com"
     const val HOME = "Home"
     private const val PASSWORD = "a made-up master password for the demo"

@@ -57,7 +57,7 @@ class LeftBehindNoticeTest {
         // Every vault screen shows it: the notice is drawn above the screen switch, not inside the list.
         val section = File("src/main/kotlin/io/silencelen/andvari/app/trust/VaultItemsScreens.kt").readText()
             .substringAfter("internal fun VaultItemsSection(").substringBefore("\n}\n")
-        assertTrue(section.indexOf("VaultNotice(model, c, state, told)") in 0 until section.indexOf("when {"))
+        assertTrue(section.indexOf("VaultNotice(model, c, state, told)") in 0 until section.indexOf("when {", section.indexOf("{ pad ->")))
         val list = File("src/main/kotlin/io/silencelen/andvari/app/trust/VaultItemsScreens.kt").readText()
             .substringAfter("private fun VaultItemsList(").substringBefore("\n}\n")
         assertTrue(!list.contains("state.notice"), "said once, not twice on the list")

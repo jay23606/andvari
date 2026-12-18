@@ -152,7 +152,7 @@ class EngineAskTest {
         assertEquals(AskNotice.ASK_LOCKED_AFTER_WRONG_ANSWERS, d.app.snapshot.askNotice)
         assertEquals(QuickUnlockResult.USE_PASSWORD, d.quickUnlock(), "no quick unlock after the ask lock")
         assertEquals(AskNotice.ASK_LOCKED_AFTER_WRONG_ANSWERS, d.app.snapshot.askNotice, "a refused quick unlock keeps the notice")
-        assertEquals(VaultUnlockResult.DONE, d.app.unlockForFilling(assertNotNull(d.app.snapshot.locked), RestoredStopRig.STRONG))
+        assertEquals(VaultUnlockResult.DONE, d.app.unlockForFilling(assertNotNull(d.app.snapshot.locked), RestoredStopRig.STRONG, null))
         d.app.lock()
         assertNull(d.app.snapshot.askNotice, "the fill unlock took the notice away")
         assertEquals(QuickUnlockResult.DONE, d.quickUnlock(), "quick unlock again after the fill unlock")

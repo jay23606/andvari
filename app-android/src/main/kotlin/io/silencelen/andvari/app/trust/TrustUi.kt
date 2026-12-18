@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -156,16 +159,150 @@ internal fun nameLines(): Int = nameLines(LocalDensity.current.fontScale)
 internal const val LARGE_FONT_NAME_LINES = 3
 
 /**
- * A password step's title, which names the account, the server and its address (§4.4), once: the server is not named
- * again under it, only marked as self-named where nobody but the server vouches for its name. At the largest font
- * sizes the title is smaller, so that the password field is on the first screen of a small phone. Without a title the
- * server is named as everywhere else ([InstanceName]).
+ * Whose vault and which server a master-password step names (section 4.4): [account], the account's email cleaned of hidden
+ * characters ([cleanEmail]), or null where the screen names no account; [origin], the full address this phone sends
+ * the password to, exactly as held (the pinned card's origin, the key it is stored under), never the name the server
+ * gives itself. [describedAccount] is the account the password field is described by: the shown one, except on the
+ * sign-in, where the email is a field of its own and only the typed address describes the password field.
+ */
+internal class NamingLines(val account: String?, val origin: String, private val describedAccount: String? = account) {
+    /** The account line as a screen reader says it, or null with no account line. */
+    val spokenAccount: String? get() = account?.let { UiText.ph(Placeholder.NAMING_ACCOUNT_SPOKEN, it).shown() }
+
+    /** The server line as a screen reader says it: the whole origin, as held. */
+    val spokenServer: String get() = UiText.ph(Placeholder.NAMING_SERVER_SPOKEN, origin).shown()
+
+    /** The master-password field's spoken description: both lines, or the server line alone with no account. */
+    val fieldDescription: String
+        get() = describedAccount?.let { UiText.ph(Placeholder.NAMING_FIELD_DESCRIBED, it, origin).shown() } ?: spokenServer
+}
+
+/** Direction controls, zero-width characters and line breaks: an email is shown and read without them. */
+private val HIDDEN_IN_AN_EMAIL: Set<Char> = buildSet {
+    addAll(Char(0x202A)..Char(0x202E))
+    addAll(Char(0x2066)..Char(0x2069))
+    add(Char(0x200E))
+    add(Char(0x200F))
+    add(Char(0x061C))
+    addAll(Char(0x200B)..Char(0x200D))
+    add(Char(0x2060))
+    add(Char(0xFEFF))
+    add('\u000A')
+    add('\u000D')
+    add(Char(0x2028))
+    add(Char(0x2029))
+    add('\u0085')
+}
+
+/** [email] as it is shown and read: every direction control, zero-width character and line break taken out. */
+internal fun cleanEmail(email: String): String = email.filterNot { it in HIDDEN_IN_AN_EMAIL }
+
+/** The account a line names: [email] cleaned, or null when there is none or nothing is left of it. */
+private fun accountOf(email: String?): String? = email?.let(::cleanEmail)?.takeIf { it.isNotBlank() }
+
+/** The lines of [email] (missing or blank: the server line alone) on [label]'s server. */
+internal fun naming(email: String?, label: InstanceLabel): NamingLines = NamingLines(accountOf(email), label.origin)
+
+/** [naming], or null when no server is known on the screen. */
+internal fun namingLines(email: String?, label: InstanceLabel?): NamingLines? = label?.let { naming(email, it) }
+
+/** The lock: the stored account, where this phone holds its email, and its server. */
+internal fun lockNaming(locked: io.silencelen.andvari.core.app.LockedScreen): NamingLines = promptNaming(locked.prompt)
+
+/** A password step that knows its account (the link-device step, the lock): that account and its server. */
+internal fun promptNaming(prompt: io.silencelen.andvari.core.app.MasterPasswordPrompt): NamingLines = naming(prompt.email, prompt.instance)
+
+/**
+ * The sign-in, whose email is a field of its own on the same screen: only the server line is drawn (an account line
+ * would repeat the field and move as the person types), and the password field is described by [typedEmail].
+ */
+internal fun signInNaming(screen: io.silencelen.andvari.core.app.EntryScreen.SignIn, typedEmail: String): NamingLines =
+    NamingLines(null, screen.prompt.instance.origin, accountOf(typedEmail))
+
+/** U+2060 (a word joiner), written as a number so the source shows it. */
+internal val WORD_JOINER: Char = Char(0x2060)
+
+/**
+ * [origin] as the server line draws it: a break opportunity (a zero-width space) after the scheme's "://" and after
+ * each "/" and "." that follows, never before one, so a line that wraps ends on "/" or "." and the next starts a new
+ * part. A break before a "." could end a line on a complete-looking host: "https://andvaripass.com" over
+ * ".evil.example". Only what is drawn changes: what is read aloud is the origin as it is.
+ */
+internal fun originBreaks(origin: String): String {
+    val start = origin.indexOf("://").let { if (it < 0) 0 else it + 3 }
+    return buildString(origin.length + 8) {
+        append(origin, 0, start)
+        if (start in 1 until origin.length) append(ZERO_WIDTH_SPACE)
+        for (i in start until origin.length) {
+            val ch = origin[i]
+            append(ch)
+            if ((ch == '.' || ch == '/') && i < origin.length - 1) append(ZERO_WIDTH_SPACE)
+        }
+    }
+}
+
+/**
+ * [text] as a naming line draws it: a word joiner after each "-", so no drawn line ends with a "-". A line ending in
+ * "-" reads as a hyphen added at the wrap, and a reader drops it: "andvari-" over "pass.com" reads as andvaripass.com,
+ * another address. A part too long for a whole line still breaks where it must. Only what is drawn changes: what is
+ * read aloud is the text as it is, and the lines cannot be selected, so no copy carries the joiner.
+ */
+internal fun holdHyphens(text: String): String = text.replace("-", "-$WORD_JOINER")
+
+/**
+ * [email] as the account line draws it: a break opportunity (a zero-width space) after each "@", "_" and ".",
+ * never before one, so a line that wraps ends on one of them and the next starts a new part. Only what is drawn
+ * changes: what is read aloud, and what describes the field, is the email as it is.
+ */
+internal fun emailBreaks(email: String): String = buildString(email.length + 8) {
+    for (i in email.indices) {
+        val ch = email[i]
+        append(ch)
+        if ((ch == '@' || ch == '_' || ch == '.') && i < email.length - 1) append(ZERO_WIDTH_SPACE)
+    }
+}
+
+/**
+ * Whose vault and which server, in two quiet lines centred above a master-password field: a person mark and the
+ * account's email, then a server mark and the full origin in a fixed-width face (which tells rn from m and l from 1).
+ * Neither line is ever cut; the origin breaks between its own parts, after "/" or "." ([originBreaks]), the email after
+ * "@", "_" or "." ([emailBreaks]), and neither line ends with a "-" ([holdHyphens]), marked in the drawn text only, so
+ * what is read aloud is the email and the origin as they are.
+ * Each line is read as its label and its value; the marks are not read.
  */
 @Composable
-internal fun PasswordStepTitle(title: UiText?, label: InstanceLabel) {
-    if (title == null) return InstanceName(label)
-    Say(title, Modifier.padding(bottom = 4.dp), if (largeFont()) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge)
-    if (label.selfNamed) Say(CopyKey.AS_THE_SERVER_NAMES_ITSELF, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun TwoQuietLines(lines: NamingLines) {
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+    ) {
+        val account = lines.account
+        val spokenAccount = lines.spokenAccount
+        if (account != null && spokenAccount != null) {
+            QuietLine(Icons.Filled.Person, holdHyphens(emailBreaks(account)), spokenAccount, MaterialTheme.typography.bodyMedium)
+        }
+        QuietLine(Icons.Filled.Dns, holdHyphens(originBreaks(lines.origin)), lines.spokenServer, MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+    }
+}
+
+/** One quiet line: [mark] at the text's size and in its colour beside the first line, then [shown], read as [spoken]. */
+@Composable
+private fun QuietLine(mark: androidx.compose.ui.graphics.vector.ImageVector, shown: String, spoken: String, style: TextStyle) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    val density = LocalDensity.current
+    val markSize = with(density) { style.fontSize.toDp() }
+    val lineHeight = if (style.lineHeight.isSp) style.lineHeight else style.fontSize
+    val lift = with(density) { ((lineHeight.toDp() - style.fontSize.toDp()) / 2).coerceAtLeast(0.dp) }
+    androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.Top) {
+        Icon(mark, contentDescription = null, modifier = Modifier.padding(top = lift, end = 4.dp).size(markSize), tint = ink)
+        Text(
+            shown,
+            Modifier.weight(1f, fill = false).semantics { contentDescription = spoken },
+            color = ink,
+            style = style.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center, hyphens = androidx.compose.ui.text.style.Hyphens.None),
+        )
+    }
 }
 
 /**
@@ -220,21 +357,14 @@ internal fun SaidHere(model: TrustModel, s: AppSnapshot) {
 }
 
 /**
- * §4.4: "Master password for *email* on *name* (*origin*)", the line every master-password field of an existing
- * account shows above it. Null when the account or the server is not known on the screen.
- */
-internal fun masterPasswordLine(email: String?, label: io.silencelen.andvari.core.app.InstanceLabel?): UiText? =
-    if (email.isNullOrEmpty() || label == null) null
-    else UiText.Plain(fillCopy(io.silencelen.andvari.core.app.CopyKey.MASTER_PASSWORD_FOR, email, label.name, label.origin))
-
-/**
- * The master-password field of the signed-in screens: the account, the server's name and
- * its address above the field ([masterPasswordLine]), always, from the open account and the server on show.
+ * The master-password field of the signed-in screens: whose vault and which server in two quiet lines above it
+ * ([TwoQuietLines]), from the open account and the server on show, and the field described by both.
  */
 @Composable
 internal fun MasterPasswordField(s: AppSnapshot, value: String, onChange: (String) -> Unit) {
-    masterPasswordLine(s.account?.email, s.instance?.label)?.let { Say(it, style = MaterialTheme.typography.bodySmall) }
-    io.silencelen.andvari.app.SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), value) { onChange(it) }
+    val lines = namingLines(s.account?.email, s.instance?.label)
+    lines?.let { TwoQuietLines(it) }
+    io.silencelen.andvari.app.SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), value, description = lines?.fieldDescription) { onChange(it) }
 }
 
 /** What the last intent of [section] ([TrustModel.runIn]) answered, in place in that section. */

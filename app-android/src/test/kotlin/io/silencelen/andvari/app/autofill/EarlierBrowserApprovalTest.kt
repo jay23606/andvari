@@ -99,6 +99,8 @@ class EarlierBrowserApprovalTest {
             "after unlock" to BrowserTrustSeam.unlockResult(ctx, v.content, rig.pageLoginForm(FIREFOX, "bank.example")),
         )) {
             if (allowed) {
+                // The pick is covered by a fill unlock for this page, as after the autofill unlock: its one fill.
+                rig.fillUnlock(v, rig.pageLoginForm(FIREFOX, "bank.example"))
                 val filled = rig.fillsOnPick(r)
                 assertTrue("pw-bank" in filled && "me@example.com" in filled, "$answer: the store's approved browser fills its site's login: $filled")
             } else {

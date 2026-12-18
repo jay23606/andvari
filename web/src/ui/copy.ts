@@ -2807,6 +2807,34 @@ export const PASSKEY_STAYS_COPY =
  * Merge press (and as the refusal of "Keep this one" where the kept login holds none and two others hold different ones).
  */
 export const MERGE_PASSKEYS_DIFFER = "These logins have different passkeys, so they can't be merged without losing one. Keep both, or mark them as not duplicates.";
+/**
+ * Approved wording: Health, an entry at phone width (560 px and narrower), in the apps' words: its reuse part, said only
+ * where the login's password is reused. The wide table keeps its own words ("1 other") in its Reused column.
+ */
+export const HEALTH_REUSED_ONE = "Also used by 1 other login";
+export const HEALTH_REUSED_MANY = "Also used by {0} other logins";
+/**
+ * Approved wording: Health, an entry at phone width, in the apps' words: its breach part, said only where a scan found
+ * the password in a breach. The wide table keeps its count in its Breaches column.
+ */
+export const HEALTH_BREACHED_ONE = "Seen in 1 breach";
+export const HEALTH_BREACHED_MANY = "Seen in {0} breaches";
+
+/** Health's reuse part at phone width, for a login whose password [n] other logins share (n of 1 or more). */
+export function healthReusedLine(n: number): string {
+  return n === 1 ? HEALTH_REUSED_ONE : fill(HEALTH_REUSED_MANY, String(n));
+}
+
+/** Health's breach part at phone width, for a password a scan found in [n] breaches (n of 1 or more), counted as the wide table counts. */
+export function healthBreachedLine(n: number): string {
+  return n === 1 ? HEALTH_BREACHED_ONE : fill(HEALTH_BREACHED_MANY, n.toLocaleString());
+}
+
+/**
+ * Approved wording: the vault's item pane at 1024 px and wider, under its diamond, while the list beside it shows items
+ * and none is chosen. With nothing listed the pane stays empty.
+ */
+export const PANE_CHOOSE_ITEM = "Choose an item to see it here.";
 
 /** Approved wording: the ask before a secret is shown: its title. */
 export const ASK_TITLE_SHOW = "Confirm it's you to show this";

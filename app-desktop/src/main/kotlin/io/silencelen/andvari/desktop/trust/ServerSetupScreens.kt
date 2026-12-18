@@ -71,7 +71,7 @@ internal fun ServerSetupScreen(model: TrustModel, s: AppSnapshot, screen: EntryS
         SaidHere(model, s)
     }
     if (retrying && screen.step == ServerSetupStep.NOT_UPLOADED) {
-        SetupPasswordStep(model, s, plainName(screen.instance.name), screen.instance.origin, null, onCancel = { retrying = false }) { pw, closed ->
+        SetupPasswordStep(model, s, NamingLines(cleanedEmail(s.account?.email), screen.instance.origin), onCancel = { retrying = false }) { pw, closed ->
             model.runSaying({ entry.retryServerSetup(screen, pw) }, ::setupRetryWords) { r -> if (r != ServerResult.WRONG_PASSWORD) closed() }
         }
     }
@@ -108,7 +108,7 @@ internal fun FinishServerSetupPrompt(model: TrustModel, s: AppSnapshot, p: Accou
     Origin(p.origin)
     Second(UiText.of(p.label), enabled = !s.busy) { open = true }
     if (open) {
-        SetupPasswordStep(model, s, null, p.origin, masterPasswordFor(s), onCancel = { open = false }) { pw, closed ->
+        SetupPasswordStep(model, s, NamingLines(cleanedEmail(s.account?.email), p.origin), onCancel = { open = false }) { pw, closed ->
             // Through the operator model, the one place that calls the operator interface.
             model.operator.finishServerSetup(pw) { r -> if (r != OperatorResult.WRONG_PASSWORD) closed() }
         }
@@ -118,15 +118,14 @@ internal fun FinishServerSetupPrompt(model: TrustModel, s: AppSnapshot, p: Accou
 /**
  * The step that takes the master password for the setup's upload: a dialog of a fixed layout (nothing above the field
  * can change while it is open), Cancel first and Escape's, Enter sending from the field. A wrong password keeps it open
- * and empties the field; any other answer closes it. Nothing is focused by itself (§12.1).
+ * and empties the field; any other answer closes it. Nothing is focused by itself (section 12.1). Above the field, the two
+ * quiet lines name the account where one is signed in and the server by its full origin ([TwoQuietLines]).
  */
 @Composable
 private fun SetupPasswordStep(
     model: TrustModel,
     s: AppSnapshot,
-    server: String?,
-    origin: String,
-    passwordFor: UiText?,
+    naming: NamingLines,
     onCancel: () -> Unit,
     send: (String, closed: () -> Unit) -> Unit,
 ) {
@@ -145,15 +144,8 @@ private fun SetupPasswordStep(
             Column(Modifier.widthIn(min = 320.dp, max = 560.dp).verticalScroll(rememberScrollState())) {
                 Say(UiText.ph(Placeholder.SETUP_STEP_WHAT))
                 Gap(8)
-                server?.let {
-                    Say(UiText.ph(Placeholder.OP_STEP_SERVER), style = MaterialTheme.typography.labelSmall)
-                    OneLine(it, mono = true)
-                }
-                Say(UiText.ph(Placeholder.OP_STEP_SERVER_ADDRESS), style = MaterialTheme.typography.labelSmall)
-                OneLine(origin, mono = true)
-                Gap(8)
-                passwordFor?.let { Say(it, style = MaterialTheme.typography.bodySmall) }
-                SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = go) { password = it }
+                TwoQuietLines(naming)
+                SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = go, named = naming) { password = it }
                 // What the step answered, in a slot of a fixed height: nothing above moves when it comes.
                 Box(Modifier.fillMaxWidth().height(56.dp).verticalScroll(rememberScrollState())) { SaidHere(model, s) }
             }

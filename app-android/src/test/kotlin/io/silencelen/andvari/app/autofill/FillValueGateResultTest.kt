@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import kotlin.test.assertEquals
@@ -36,10 +37,12 @@ class FillValueGateResultTest {
     private val shop = "com.example.shop"
     private val realSdk = Build.VERSION.SDK_INT
 
+    private lateinit var vault: BrowserTrustRig.Vault
+
     @Before
     fun setUp() {
         rig.setUp()
-        val vault = rig.openVault()
+        vault = rig.openVault()
         rig.addLogin(vault, "Shop A", "a@example.com", "pw-shpa", "androidapp://$shop")
         rig.install(shop, Source.PLAY_STORE, rig.cert("the shop app's own certificate"))
         gate = run {
@@ -52,8 +55,13 @@ class FillValueGateResultTest {
 
     private lateinit var gate: Intent
 
+    /** Every gate a pick launched: each is destroyed after the test, so none stays into the next test. */
+    private val launched = ArrayList<ActivityController<Activity>>()
+
     @After
     fun tearDown() {
+        for (c in launched) runCatching { if (!c.get().isDestroyed) c.destroy() }
+        launched.clear()
         ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", realSdk)
         rig.tearDown()
     }
@@ -61,9 +69,12 @@ class FillValueGateResultTest {
     /** Fires the gate as the platform does on a pick and returns its result intent; the vault is open. */
     private fun pick(sdk: Int): Intent {
         ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
+        // The pick is covered by a fill unlock for the shop's form, as after the autofill unlock: its one fill goes at once.
+        vault = rig.fillUnlock(vault, rig.appLoginForm(shop))
         @Suppress("UNCHECKED_CAST")
         val cls = Class.forName(checkNotNull(gate.component).className) as Class<Activity>
-        val activity = Robolectric.buildActivity(cls, Intent(gate)).create().get()
+        val controller = Robolectric.buildActivity(cls, Intent(gate)).also { launched += it }
+        val activity = controller.create().get()
         assertTrue(activity.isFinishing, "API $sdk: the gate shows no window")
         val sa = shadowOf(activity)
         assertEquals(Activity.RESULT_OK, sa.resultCode, "API $sdk: the gate refused while the vault is open")

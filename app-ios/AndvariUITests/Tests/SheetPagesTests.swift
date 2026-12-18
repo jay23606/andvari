@@ -2,17 +2,23 @@ import XCTest
 
 /// Settings, an item's editor and a new item's editor are drawn in a sheet over the page they were opened from, over the
 /// made-up demo vault (a Debug build started with `-AndvariDemoVault`; no server). The page under a sheet is frozen: it
-/// is in no reach of a tap and not in the accessibility tree, so none of its rows is found while the sheet stands. A
-/// sheet's way out stands in its bar where the system puts its role (Done on Settings, Cancel on an editor, with Save
-/// beside it), and a swipe down of the sheet runs that same way out: Settings closes, and an editor asks before anything
-/// is left, as its Cancel does, and stays while the question stands. A page opened inside Settings stays in its sheet. A
-/// lock while a sheet stands leaves the lock screen alone, with no sheet and no page under it.
+/// is in no reach of a tap, and none of its rows is found in the accessibility tree while the sheet stands but the few
+/// presses of its bar that the tree still lists there, disabled. A sheet's way out stands in its bar where the system
+/// puts its role (Done on Settings, Cancel on an editor, with Save beside it), and a swipe down of the sheet runs that
+/// same way out: Settings closes, and an editor asks before anything is left, as its Cancel does, and stays while the
+/// question stands. A page opened inside Settings stays in its sheet. A lock while a sheet stands leaves the lock screen
+/// alone, with no sheet and no page under it.
 final class SheetPagesTests: UITestCase {
     private static let demoVaultArgument = "-AndvariDemoVault"
     /// A login of the demo vault with a password, whose page `openNewEntry(named:)` opens.
     private static let demoLogin = "GitHub"
     /// The rows of the vault list that stand under a sheet opened over it, each of which a frozen page keeps out of reach.
     private static let vaultListRows = ["vault.search", "vault.new", "vault.settings", "vault.lock"]
+    /// The presses of a page's bar that the accessibility tree still lists under a sheet, though the frozen page hides
+    /// them as it hides the rest: New of the vault list, which is drawn as the system's menu, and the way back of an
+    /// item's page. Each is held to be out of reach of a tap and, where it is listed, disabled; every other part of a
+    /// page under a sheet is held to be out of the tree.
+    private static let barPressesListedUnderASheet = ["vault.new", "vault.item.back"]
     /// Settings' card of this device's links and its press that starts a link, and the page of a link it opens.
     private static let devicesOpen = "vault.settings.devices.open"
     private static let devicesAdd = "vault.settings.devices.add"
@@ -23,7 +29,8 @@ final class SheetPagesTests: UITestCase {
     // MARK: - Settings
 
     /// Settings opens as a sheet over the vault list: its Done stands in the sheet's bar, lower than the bar of the list
-    /// under it, and no row of the list is in the accessibility tree or in reach of a tap while the sheet stands.
+    /// under it, and no row of the list is in reach of a tap while the sheet stands, nor in the accessibility tree but
+    /// for the bar presses the tree still lists there, disabled.
     func test01_SettingsOpensAsASheetOverTheVaultListWhichIsOutOfReach() {
         guard launchOverDemoVault() else { return }
         let rootBar = frameOf(newVaultSettingsPress, "the vault list's Settings press in its bar")
@@ -182,23 +189,37 @@ final class SheetPagesTests: UITestCase {
         }
     }
 
-    /// The privacy cover stands over a sheet as over the root: the app goes away with Settings' sheet up, the app
-    /// switcher's picture is taken, and the app comes back to the same sheet over the same frozen list. The cover itself
-    /// is hidden from accessibility, so the pictures show it.
+    /// The privacy cover stands over a sheet as over the root: with Settings' sheet up, the app switcher is opened from
+    /// inside the app, its picture is taken, and a tap of the app's card brings the app back to the same sheet over the
+    /// same frozen list. The switcher opened so leaves the app inactive, not in the background, and an inactive leave is
+    /// the one that keeps the sheet: it does not lock the open vault, so Settings and its sheet stay under the cover. A
+    /// trip to the background, as a Home press makes, locks the open vault at once, and the lock ends the sheet. The
+    /// cover itself is hidden from accessibility, so the pictures show it.
     func test10_ThePrivacyCoverStandsOverTheSheet() {
         guard launchOverDemoVault() else { return }
         openNewSettingsPage()
         step("10-away-with-the-sheet") {
-            XCUIDevice.shared.press(.home)
-            XCTAssertTrue(waitUntil(15, { self.app.state == .runningBackground || self.app.state == .runningBackgroundSuspended }), "the app did not go to the background (state \(app.state.rawValue))")
-            // The app switcher, as a person opens it: from the bottom edge up to the middle, held.
+            // The app switcher, as a person opens it from inside the app: from the bottom edge up to the middle, held.
             let bottom = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.998))
             let middle = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
             bottom.press(forDuration: 0.1, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 1.0)
+            appStaysInFront("with the app switcher open over it")
         }
         step("10-back-to-the-sheet") {
-            guard bringNewScreensBack() else { return }
+            appStaysInFront("before a tap of its card in the app switcher")
+            // Back as a person comes back from the app switcher: a tap of the app's card, which stands in its middle.
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if !waitUntil(15, { self.app.state == .runningForeground }) {
+                dumpTree(springboard, as: "sheet-app-not-back")
+                XCTFail("the app is not in front within 15 s of a tap of its card (state \(app.state.rawValue)); \(newScreenOnShow())")
+            }
+            dismissLeftoverSystemSheets()
             require(newSettingsBack, "the Done of Settings, back in its sheet")
+            if !waitUntil(20, { self.safelyHittable(self.newSettingsBack) }) {
+                dumpTree(app, as: "sheet-done-out-of-reach-after-the-return")
+                dumpTree(springboard, as: "sheet-system-after-the-return")
+                XCTFail("the Done of Settings is not in reach within 20 s of a tap of the app's card: the app switcher still stands, or something covers the sheet; \(newFeatureOnShow())")
+            }
             listUnderTheSheetIsOutOfReach("Settings, after the app came back")
         }
     }
@@ -242,21 +263,49 @@ final class SheetPagesTests: UITestCase {
         return (try? item.snapshot())?.frame
     }
 
-    /// No row of the vault list is in the accessibility tree, and so none is in reach of a tap, while [what] stands.
+    /// No row of the vault list is in reach of a tap while [what] stands, and none is in the accessibility tree but a bar
+    /// press the tree still lists under a sheet, which is disabled there.
     private func listUnderTheSheetIsOutOfReach(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
-        for id in Self.vaultListRows {
-            let row = element(id)
-            XCTAssertFalse(row.exists, "\(id) of the vault list is in the accessibility tree under \(what)", file: file, line: line)
-            XCTAssertFalse(row.exists && row.isHittable, "\(id) of the vault list can be tapped under \(what)", file: file, line: line)
-        }
+        pageUnderTheSheetIsOutOfReach(Self.vaultListRows, of: "the vault list", under: what, file: file, line: line)
         XCTAssertFalse(newVaultItem.exists, "an item of the vault list is in the accessibility tree under \(what)", file: file, line: line)
     }
 
-    /// The item's page under the editor's sheet is neither in the accessibility tree nor in reach of a tap.
+    /// The item's page under the editor's sheet is out of reach of a tap: its way back, a bar press the tree still lists
+    /// under a sheet, is disabled where it is listed.
     private func itemPageUnderTheSheetIsOutOfReach(file: StaticString = #filePath, line: UInt = #line) {
-        let back = element(Self.itemBack)
-        XCTAssertFalse(back.exists, "the way back of the item's page is in the accessibility tree under the editor", file: file, line: line)
-        XCTAssertFalse(back.exists && back.isHittable, "the way back of the item's page can be tapped under the editor", file: file, line: line)
+        pageUnderTheSheetIsOutOfReach([Self.itemBack], of: "the item's page", under: "the editor", file: file, line: line)
+    }
+
+    /// The rows [ids] of [page] under the sheet of [what]: none is in reach of a tap, and none is in the accessibility
+    /// tree but a press of [barPressesListedUnderASheet], which is disabled where it is listed. Where one of those is
+    /// listed, the tree is kept once, before any check, so that its type and flags can be read.
+    private func pageUnderTheSheetIsOutOfReach(_ ids: [String], of page: String, under what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let barPresses = ids.filter { Self.barPressesListedUnderASheet.contains($0) }
+        if barPresses.contains(where: { element($0).exists }) {
+            dumpTree(app, as: "sheet-bar-press-listed-under-" + String(what.map { $0.isLetter || $0.isNumber ? $0 : "-" }))
+        }
+        for id in ids {
+            let row = element(id)
+            if barPresses.contains(id) {
+                if let listed = try? row.snapshot(), listed.isEnabled {
+                    XCTFail("\(id) of \(page) is in the accessibility tree under \(what), and enabled; \(newScreenOnShow())", file: file, line: line)
+                }
+            } else {
+                XCTAssertFalse(row.exists, "\(id) of \(page) is in the accessibility tree under \(what)", file: file, line: line)
+            }
+            XCTAssertFalse(row.exists && row.isHittable, "\(id) of \(page) can be tapped under \(what)", file: file, line: line)
+        }
+    }
+
+    /// The app is in front [when]: the app switcher opened from inside the app leaves it inactive, which reads as in
+    /// front. In the background it is not, and there the open vault locks and the lock ends the sheet, so the test fails
+    /// here, naming the state, rather than later at a missing sheet.
+    private func appStaysInFront(_ when: String, file: StaticString = #filePath, line: UInt = #line) {
+        let state = app.state
+        if state != .runningForeground {
+            dumpTree(springboard, as: "sheet-app-not-in-front")
+            XCTFail("the app is not in front \(when) (state \(state.rawValue)): it went to the background, whose lock ends the sheet, or its process ended; \(newScreenOnShow())", file: file, line: line)
+        }
     }
 
     /// The question before leaving stands in the editor of the id root [root], [when]; its no closes it and the editor

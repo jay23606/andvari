@@ -240,7 +240,7 @@ class EngineKitOnScreenTest {
         assertFalse(account.recoveryConfirmed)
 
         val fill = assertIs<UnlockForFilling>(a as io.silencelen.andvari.core.app.AppApi)
-        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(a.snapshot.locked!!, strong))
+        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(a.snapshot.locked!!, strong, null))
         // The vault is open for filling; the server's kit was not replaced, and no kit is on show anywhere.
         assertEquals(AppPhase.UNLOCKED, a.snapshot.phase)
         assertEquals(piece, account.pieceId, "the server's kit stays as it was")
@@ -261,7 +261,7 @@ class EngineKitOnScreenTest {
 
         // With the kit confirmed, an unlock to fill is an ordinary unlock.
         a.lock()
-        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(a.snapshot.locked!!, strong))
+        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(a.snapshot.locked!!, strong, null))
         assertEquals(AppPhase.UNLOCKED, a.snapshot.phase)
         assertFalse(a.snapshot.account!!.kitDueAtOpening)
     }

@@ -11,9 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Density
+import io.silencelen.andvari.core.app.EntryScreen
+import io.silencelen.andvari.core.app.fake.FakeScene
+import io.silencelen.andvari.core.app.fake.FakeScenes
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -86,9 +90,10 @@ class NothingMovesTest {
             assertNotNull(tops { m -> ListBox(ACCOUNTS_BOX) { repeat(n) { Text("row $it") } }; m.Mark("below") { Text("x") } }["below"])
         }
         assertEquals(1, box.toSet().size, "$box")
-        // The sign-in title, which names the address as it is typed.
-        val title = listOf("", "Master password for b@x.example on Family (https://family.example)", "Master password for " + "a".repeat(120) + "@x.example on Family").map { t ->
-            assertNotNull(tops { m -> FixedSlot(SIGN_IN_TITLE_SLOT) { Text(t, style = MaterialTheme.typography.bodyLarge) }; m.Mark("below") { Text("x") } }["below"])
+        // The sign-in's naming: the server's line alone, the same height whatever is typed in the email field under it.
+        val signIn = assertIs<EntryScreen.SignIn>(FakeScenes.desktopAt(FakeScene.SIGN_IN).snapshot.entry)
+        val title = listOf("", "b@x.example", "a".repeat(120) + "@x.example").map { typed ->
+            assertNotNull(tops { m -> TwoQuietLines(signInNaming(signIn, typed)); m.Mark("below") { Text("x") } }["below"])
         }
         assertEquals(1, title.toSet().size, "$title")
     }
@@ -111,7 +116,7 @@ class NothingMovesTest {
             assertTrue(first in 0 until hints && hints < again, "$file: $first $hints $again")
         }
         assertTrue(body(src("SettingsScreens.kt"), "internal fun ChangePasswordSection(").contains("FixedSlot(MISMATCH_SLOT) { if (again.isNotEmpty() && again != replacement)"))
-        assertTrue(body(src("AccountEntryScreens.kt"), "internal fun SignInScreen(").contains("FixedSlot(SIGN_IN_TITLE_SLOT) { SignInNaming(screen, email) }"))
+        assertTrue(body(src("AccountEntryScreens.kt"), "internal fun SignInScreen(").contains("TwoQuietLines(signInNaming(screen, email))"))
         val unlock = src("AccountScreens.kt")
         assertTrue(unlock.contains("FixedSlot(UNLOCK_SAID_SLOT) {\n            if (s.busy) Quiet(UiText.ph(Placeholder.UNLOCKING))\n            SaidHere(model, s)"))
         assertTrue(src("VaultItemsScreens.kt").contains("FixedSlot(CARD_WARNING_SLOT) {\n                guardedRead(editedVault, null) { c.cardNumberWarning(number) }"))

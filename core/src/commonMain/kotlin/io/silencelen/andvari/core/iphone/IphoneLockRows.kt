@@ -112,8 +112,11 @@ internal object IphoneLockRows {
         IphoneBiometryKind.UNKNOWN -> IphonePlaceholder.QUICK_UNLOCK_BUTTON
     }
 
-    /** The symbol of quick unlock for the biometric [kind] the phone said; where it said none, none. */
-    private fun quickSymbol(kind: IphoneBiometryKind): String? = when (kind) {
+    /**
+     * The symbol of quick unlock for the biometric [kind] the phone said; where it said none, none. The lock screen's
+     * press and Settings' Turn on and Turn off of quick unlock lead with it.
+     */
+    internal fun quickSymbol(kind: IphoneBiometryKind): String? = when (kind) {
         IphoneBiometryKind.FACE_ID -> SYMBOL_FACE_ID
         IphoneBiometryKind.TOUCH_ID -> SYMBOL_TOUCH_ID
         IphoneBiometryKind.UNKNOWN -> null

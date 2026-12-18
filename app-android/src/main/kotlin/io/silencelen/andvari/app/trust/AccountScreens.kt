@@ -46,8 +46,8 @@ import io.silencelen.andvari.core.app.LockedScreen
 import io.silencelen.andvari.core.app.VaultUnlockResult
 
 /**
- * The lock screen of a stored session (IF-3 author note 5): it names the account, the instance and its origin
- * (`locked.prompt.title`, §4.4), takes the master password, and nothing else is sent. Under a fork the unlock still
+ * The lock screen of a stored session (IF-3 author note 5): it names the account and the server's full origin in two
+ * quiet lines ([lockNaming], section 4.4), takes the master password, and nothing else is sent. Under a fork the unlock still
  * opens what this device holds, read-only (§4.4 "a fork stops traffic, not reading"); a damaged pin record blocks it,
  * and the ways on are signing out and forgetting the server.
  */
@@ -58,9 +58,10 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
         // At the largest font sizes the mark alone: the wordmark's two lines would push the password field below the
         // first screen of a small phone (as the drawn screen showed).
         if (largeFont()) SigilMark(BrandSigil, 32.dp) else Sigil()
-        Gap()
-        // The title names the account, the server and its address; they are not named a second time under it.
-        PasswordStepTitle(lockTitle(locked), locked.prompt.instance)
+        // Room above the two lines, so they stand as a block of their own and not as part of the mark's lockup.
+        Gap(20)
+        // Under the mark, whose vault and which server in two quiet lines; the server's own name is not shown here.
+        TwoQuietLines(lockNaming(locked))
         val instance = s.instance
         val unfinished = instance?.unfinishedMove
         // An unfinished move keeps the vault shut (the unlock is refused): its ways on come first.
@@ -98,7 +99,7 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
         // The current app's lock screen: what the last try answered stands above the field, then the field, Unlock, and
         // the quiet line while the password is being checked, right under the button that started it.
         SaidHere(model, s)
-        SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password, onDone = { if (password.isNotEmpty() && !s.busy) submitUnlock(model, locked, password) { password = "" } }) { password = it }
+        SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password, onDone = { if (password.isNotEmpty() && !s.busy) submitUnlock(model, locked, password) { password = "" } }, description = lockNaming(locked).fieldDescription) { password = it }
         Gap()
         Main(UiText.ph(Placeholder.UNLOCK_BUTTON), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) {
             submitUnlock(model, locked, password) { password = "" }
@@ -220,10 +221,6 @@ internal fun restoredStopSaid(serverStopped: Boolean, signedOutByServer: Boolean
  * shared code clears the moment a socket opens); null otherwise. Never a dialog, an error or a badge.
  */
 internal fun liveUpdatesLine(account: AccountSnapshot): UiText? = account.liveUpdates.line?.let { UiText.of(it) }
-
-/** The lock screen's title:[CopyKey.MASTER_PASSWORD_FOR] for the stored account. */
-internal fun lockTitle(locked: LockedScreen): UiText =
-    locked.prompt.title?.let { UiText.of(it) } ?: UiText.Plain(fillCopy(CopyKey.MASTER_PASSWORD_FOR, "", locked.prompt.instance.name, locked.prompt.instance.origin))
 
 private fun submitUnlock(model: TrustModel, locked: LockedScreen, password: String, clear: () -> Unit) {
     model.runSaying({ unlock(locked, password) }, { unlockWords(it, model.api.retryAfterSeconds()) }) { clear() }

@@ -218,6 +218,8 @@ class IphoneHealthBreachesTest {
         assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH) + TABS, page(plain))
         assertTrue(GONE_TITLES.none { it in plain.ids() }, "no part title stands under the tabs: ${plain.ids()}")
         assertEquals(IphonePlaceholder.HEALTH_CHECK_BREACHES, ph(plain.press(CHECK).label, "press").placeholder)
+        assertEquals(IphonePressStyle.MAIN, plain.press(CHECK).style, "the page's one main press")
+        assertEquals(IphonePressStyle.QUIET, plain.press(REFRESH).style, "Check again, a quiet row")
         plain.crashes.none()
 
         val b = Bed()
@@ -227,7 +229,7 @@ class IphoneHealthBreachesTest {
         b.answer(ActionResult.Failed("k9-said"))
         b.api.view = view(listOf(login("a", "k9-one"), login("b", "k9-two")), ScanProgressView(2, 5))
         b.seen()
-        val logins = listOf("${LOGIN_ROW}a", "${LOGIN_ROW}a.line", "${LOGIN_ROW}b", "${LOGIN_ROW}b.line")
+        val logins = listOf("${LOGIN_ROW}a", "${LOGIN_ROW}b")
         assertEquals(listOf(BACK, TITLE, SAID) + TILES + listOf(SCAN, CHECK, REFRESH) + TABS + logins, page(b))
         val scan = ph(b.line(SCAN).text, "scan")
         assertEquals(IphonePlaceholder.HEALTH_CHECKING, scan.placeholder)
@@ -381,12 +383,9 @@ class IphoneHealthBreachesTest {
         b.open()
         assertTrue(shapes.size < 50, "the bed: a bounded walk")
         for ((p, expected) in shapes) {
-            val name = b.line(LOGIN_ROW + p.itemId)
-            assertEquals(p.name, assertIs<IphoneText.Plain>(name.text).text, p.itemId)
-            assertEquals(IphoneLineLook.PLAIN, name.look, p.itemId)
-            val line = b.line(LOGIN_ROW + p.itemId + ".line")
-            assertEquals(expected, assertIs<IphoneText.Plain>(line.text).text, p.itemId)
-            assertEquals(IphoneLineLook.QUIET, line.look, p.itemId)
+            val entry = loginEntry(b, p.itemId)
+            assertEquals(p.name, assertIs<IphoneText.Plain>(entry.title).text, p.itemId)
+            assertEquals(expected, assertIs<IphoneText.Plain>(entry.detail, p.itemId).text, "${p.itemId}: the line is the entry's second line")
         }
         b.crashes.none()
     }
@@ -398,10 +397,18 @@ class IphoneHealthBreachesTest {
         b.api.view = view(listOf(login("z", "k9-z"), login("a", "k9-a"), login("m", "k9-m")))
         b.open()
         val rows = b.all().filter { it.id.startsWith(LOGIN_ROW) }
-        assertEquals(listOf("z", "z.line", "a", "a.line", "m", "m.line").map { LOGIN_ROW + it }, rows.map { it.id })
-        for (row in rows) assertIs<IphoneRow.Line>(row, row.id)
+        assertEquals(listOf("z", "a", "m").map { LOGIN_ROW + it }, rows.map { it.id })
+        for (row in rows) {
+            val entry = assertIs<IphoneRow.Many>(row, row.id).entries.single()
+            assertFalse(entry.acts, row.id)
+            assertTrue(entry.menu.isEmpty(), row.id)
+        }
         b.crashes.none()
     }
+
+    /** The one entry of the login [itemId]'s row. */
+    private fun loginEntry(b: Bed, itemId: String): IphoneEntry =
+        assertIs<IphoneRow.Many>(b.all().single { it.id == LOGIN_ROW + itemId }, itemId).entries.single()
 
     /** Attack: a login's name with a direction override and a line break, drawn as written. */
     @Test
@@ -411,7 +418,7 @@ class IphoneHealthBreachesTest {
         b.api.view = view(listOf(login("a", name)))
         b.open()
         assertTrue(name != ItemText.label(name), "the bed: the name is changed by the label")
-        assertEquals(ItemText.label(name), assertIs<IphoneText.Plain>(b.line(LOGIN_ROW + "a").text).text)
+        assertEquals(ItemText.label(name), assertIs<IphoneText.Plain>(loginEntry(b, "a").title).text)
         b.crashes.none()
     }
 
@@ -491,21 +498,23 @@ class IphoneHealthBreachesTest {
             for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
             val pageIds = page(b)
             for (row in b.all().filter { it.id in pageIds }) {
-                val text = when (row) {
-                    is IphoneRow.Line -> row.text
-                    is IphoneRow.Title -> row.text
-                    is IphoneRow.Press -> row.label
-                    is IphoneRow.Back -> row.label
-                    is IphoneRow.Pick -> row.label
-                    else -> null
+                val texts = when (row) {
+                    is IphoneRow.Line -> listOf(row.text)
+                    is IphoneRow.Title -> listOf(row.text)
+                    is IphoneRow.Press -> listOf(row.label)
+                    is IphoneRow.Back -> listOf(row.label)
+                    is IphoneRow.Pick -> listOf(row.label)
+                    is IphoneRow.Many -> row.entries.flatMap { listOfNotNull(it.title, it.detail, it.mark, it.spoken) }
+                    else -> error("$part: a row of another kind: ${row.id}")
                 }
-                when (text) {
-                    is IphoneText.Ph -> {}
-                    is IphoneText.Plain -> assertTrue(
-                        text.text in own || tileLabels.any { text.text.startsWith(it) } || text.text.split(SEP).all { it in lineParts },
-                        "$part: ${row.id}: ${text.text}",
-                    )
-                    null -> error("$part: a row of another kind: ${row.id}")
+                for (text in texts) {
+                    when (text) {
+                        is IphoneText.Ph -> {}
+                        is IphoneText.Plain -> assertTrue(
+                            text.text in own || tileLabels.any { text.text.startsWith(it) } || text.text.split(SEP).all { it in lineParts },
+                            "$part: ${row.id}: ${text.text}",
+                        )
+                    }
                 }
             }
         }

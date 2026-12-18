@@ -139,6 +139,11 @@ class IphoneQuietPressesInPlaceTest {
             it.quick(on = false)
             it.tap(IphoneVaultRows.SETTINGS)
         },
+        Way("Settings, AutoFill off", FakeScene.VAULTS) {
+            it.quick(on = true)
+            it.m.autofillProviderIs(false)
+            it.tap(IphoneVaultRows.SETTINGS)
+        },
         Way("Sharing", FakeScene.VAULTS) { it.settingsPage(IphoneVaultRows.SETTINGS_PAGES_SHARING) },
         Way("a shared vault's members", FakeScene.VAULTS) {
             it.settingsPage(IphoneVaultRows.SETTINGS_PAGES_SHARING)
@@ -190,6 +195,7 @@ class IphoneQuietPressesInPlaceTest {
         "vault.health.duplicate.<item>|<item 2>.notDuplicates" to "Password health, Duplicates",
         "vault.health.marked.<item>|<item 2>.putBack" to "Password health, Duplicates",
         "vault.health.message.close" to "Password health, Duplicates",
+        "vault.health.refresh" to "Password health",
         "vault.health.run.1.<item>.answer.bad" to "Password health, Last checked",
         "vault.health.run.1.<item>.answer.blocked" to "Password health, Last checked",
         "vault.health.run.1.<item>.answer.gone" to "Password health, Last checked",
@@ -205,6 +211,7 @@ class IphoneQuietPressesInPlaceTest {
         "vault.item.move.<item>" to "item page",
         "vault.item.move.back" to "item page",
         "vault.item.new.<n>.generate" to "new item",
+        "vault.settings.autofill.open" to "Settings, AutoFill off",
         "vault.settings.deletion.close" to "Settings",
         "vault.settings.deletion.open" to "Settings",
         "vault.settings.devices.close" to "Settings",
@@ -213,6 +220,7 @@ class IphoneQuietPressesInPlaceTest {
         "vault.settings.passChange.open" to "Settings",
         "vault.settings.quick.notNow" to "Settings",
         "vault.settings.quick.turnOff" to "Settings",
+        "vault.settings.quick.turnOn" to "Settings",
         "vault.settings.recovery.close" to "Settings",
         "vault.settings.recovery.open" to "Settings",
         "vault.settings.server.forget.forget" to "Settings",
@@ -240,6 +248,8 @@ class IphoneQuietPressesInPlaceTest {
     /** The quiet presses that open another page, each with the page it was found on, named as [inPlace] names them. */
     private val pages: Map<String, String> = mapOf(
         "firstRun.resumeHelp" to "first screen, help waiting",
+        "vault.settings.backup.backup" to "Settings",
+        "vault.settings.backup.csv" to "Settings",
         "vault.settings.pages.health" to "Settings",
         "vault.settings.pages.import" to "Settings",
         "vault.settings.pages.sharing" to "Settings",

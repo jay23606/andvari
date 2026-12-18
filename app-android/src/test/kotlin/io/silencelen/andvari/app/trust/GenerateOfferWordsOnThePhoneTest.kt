@@ -194,7 +194,7 @@ class GenerateOfferWordsOnThePhoneTest {
     }
 
     @Test
-    fun aFailedOffersLineStandsAtTheEditorsTopAboveCancelAndTheTitleAndIsSaidFirst() {
+    fun aFailedOffersLineStandsAtTheEditorsTopUnderTheBarsTitleAndIsSaidFirst() {
         val o = offerFailed()
         val failure = failureOf(o.w, 0)
         val lines = o.phone.lines()
@@ -202,8 +202,8 @@ class GenerateOfferWordsOnThePhoneTest {
         val at = lines.indexOf(failure)
         assertTrue(at >= 0, "the offer's failure is drawn: $lines")
         assertEquals(1, lines.count { it == failure }, "once, not also above Save: $lines")
-        assertTrue(at < lines.indexOf(cancel), "above Cancel: $lines")
-        assertTrue(lines.indexOf(cancel) < lines.indexOf(title), "control: Cancel, then the title: $lines")
+        assertTrue(at > 0 && lines[at - 1] == title, "at the editor's top: right under the page bar's title, the body's first line: $lines")
+        assertTrue(cancel !in lines && lines.count { it == title } == 1, "control: no Cancel in the body, and the title drawn once, in the page bar: $lines")
         val live = o.phone.live()
         assertEquals(LiveRegionMode.Assertive to failure, live.firstOrNull(), "the first thing said as the editor opens, at once: $live")
     }
@@ -216,7 +216,7 @@ class GenerateOfferWordsOnThePhoneTest {
         assertTrue(o.phone.press(save), "Save takes the press")
         val again = failureOf(o.w, 1)
         val lines = o.phone.lines()
-        assertTrue(lines.indexOf(offer) in 0 until lines.indexOf(cancel), "the offer's line stays at the top: $lines")
+        assertEquals(lines.indexOf(itemEditorTitle(o.bed.bank, "login").shown()) + 1, lines.indexOf(offer), "the offer's line stays at the top, right under the page bar's title: $lines")
         assertEquals(again, lines[lines.lastIndexOf(save) - 1], "the Save's own failure stands right above Save: $lines")
     }
 
@@ -232,7 +232,7 @@ class GenerateOfferWordsOnThePhoneTest {
         val lines = phone.lines()
         assertEquals(lines.lastIndexOf(save) - 1, lines.indexOf(failure), "the failure stands right above Save: $lines")
         assertEquals(1, lines.count { it == failure }, "once: $lines")
-        assertTrue(lines.indexOf(failure) > lines.indexOf(cancel), "never at the top: $lines")
+        assertTrue(lines.indexOf(failure) > lines.indexOf(itemEditorTitle(bed.bank, "login").shown()) + 1, "never at the top: $lines")
     }
 
     private companion object {

@@ -79,7 +79,7 @@ class ScreenOffPasskeyWindowsTest {
 
     /** The unlock a fill or passkey window makes with the password: the vault is open, nothing noted yet. */
     private fun unlockedInAWindow() {
-        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD) })
+        assertEquals(VaultUnlockResult.DONE, runBlocking { overlayUnlock(fake, assertNotNull(fake.snapshot.locked), FakeScenes.PASSWORD, null) })
         m.touched()
         m.onSnapshot(api.snapshot)
         assertEquals(AppPhase.UNLOCKED, api.snapshot.phase, "the rig: open")

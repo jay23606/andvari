@@ -146,7 +146,8 @@ class AccountJourneyTest {
         api.script.publicInstance.addAccount(FakeScenes.EMAIL, FakeScenes.PASSWORD)
         val screen = assertIs<EntryScreen.SignIn>(api.snapshot.entry)
         val label = screen.prompt.instance
-        assertEquals("Master password for ${FakeScenes.EMAIL} on ${label.name} (${label.origin})", signInTitle(screen, FakeScenes.EMAIL).shown())
+        assertEquals(listOf(null, label.origin), signInNaming(screen, FakeScenes.EMAIL).let { listOf(it.account, it.origin) }, "the server line alone: the email is a field of its own")
+        assertEquals("Account, ${FakeScenes.EMAIL}, Server, ${label.origin}", signInNaming(screen, FakeScenes.EMAIL).fieldDescription)
         m.run({ entry.submitSignIn(screen, FakeScenes.EMAIL, FakeScenes.PASSWORD) })
         assertTrue(api.snapshot.phase == AppPhase.UNLOCKED || api.snapshot.entry is EntryScreen.Kit, "signed in: ${m.said.value?.result}")
         assertEquals(OutcomePageWords.words[SignInAnswer.OPERATOR_NEEDS_COMPUTER], UiText.forResult(SignInAnswer.OPERATOR_NEEDS_COMPUTER, 0)!!.shown(), "the operator refusal says the table's words")
@@ -172,7 +173,7 @@ class AccountJourneyTest {
         val (api, m) = at(FakeScene.LOCKED)
         val locked = assertNotNull(api.snapshot.locked)
         val label = locked.prompt.instance
-        assertEquals("Master password for ${FakeScenes.EMAIL} on ${label.name} (${label.origin})", lockTitle(locked).shown())
+        assertEquals(listOf(FakeScenes.EMAIL, label.origin), lockNaming(locked).let { listOf(it.account, it.origin) })
         m.run({ unlock(locked, "wrong") })
         assertEquals(VaultUnlockResult.WRONG_PASSWORD, m.saidOn(api.snapshot)?.result)
         m.run({ unlock(assertNotNull(snapshot.locked), FakeScenes.PASSWORD) })

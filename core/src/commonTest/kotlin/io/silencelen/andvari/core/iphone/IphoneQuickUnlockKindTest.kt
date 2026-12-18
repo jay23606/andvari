@@ -14,8 +14,9 @@ import kotlin.test.assertTrue
 /**
  * Quick unlock names the biometric the phone said ([IphoneTrustModel.quickUnlockKind]). The lock screen's press says Face
  * ID or Touch ID in its words and leads with that system symbol; Settings' offer to turn it on asks in the words of the
- * question in front of the vault's list. Where the phone said none, the press keeps the words that name no kind and has
- * no symbol, and the offer keeps the words that name no kind. Each case names the entry of its words, looked up among
+ * question in front of the vault's list, and Settings' Turn on and Turn off lead with the lock screen's symbol. Where
+ * the phone said none, the press keeps the words that name no kind and has no symbol, as Turn on and Turn off have
+ * none, and the offer keeps the words that name no kind. Each case names the entry of its words, looked up among
  * [IphonePlaceholder.entries] by that name.
  */
 class IphoneQuickUnlockKindTest {
@@ -72,6 +73,18 @@ class IphoneQuickUnlockKindTest {
             assertEquals(QuickUnlockState.OFF, setting().state, "the bed: off")
             assertEquals(offered, setting().offerNow, "the bed: the offer")
         }
+
+        /** Quick unlock can be had and is on. */
+        fun on() {
+            api.script.biometricAvailable = true
+            api.script.quickUnlock = true
+            assertNotNull(api.sessionServer, "the bed: a session").offlineCacheAllowed = true
+            api.publish()
+            seen()
+            assertEquals(QuickUnlockState.ON, setting().state, "the bed: on")
+        }
+
+        fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(all().single { it.id == id }, id)
     }
 
     /** What one kind draws: the press's symbol, the name of the entry of its words, and those words. */
@@ -151,6 +164,31 @@ class IphoneQuickUnlockKindTest {
             b.off(offered = false)
             assertEquals(IphonePlaceholder.QUICK_UNLOCK_OFF, placeholderOf(b.line().text, "$kind: the state's line"), "$kind: the state's line")
             b.crashes.none()
+        }
+    }
+
+    /**
+     * Attack: Settings' Turn on or Turn off led by the symbol of a kind the phone did not say, or by one where it said
+     * none, or drawn other than as a quiet row.
+     */
+    @Test
+    fun settingsTurnOnAndTurnOffLeadWithTheSymbolOfTheKindThePhoneSaid() {
+        for ((kind, drawn) in LOCK_SCREEN) {
+            val b = SettingsBed()
+            b.m.quickUnlockKindIs(kind)
+            b.off(offered = false)
+            val turnOn = b.press(IphoneQuickUnlockRows.TURN_ON)
+            assertEquals(drawn.symbol, turnOn.symbol, "$kind: Turn on's symbol, the lock screen's")
+            assertEquals(IphonePressStyle.QUIET, turnOn.style, "$kind: Turn on, a quiet row")
+            b.crashes.none()
+
+            val c = SettingsBed()
+            c.m.quickUnlockKindIs(kind)
+            c.on()
+            val turnOff = c.press(IphoneQuickUnlockRows.TURN_OFF)
+            assertEquals(drawn.symbol, turnOff.symbol, "$kind: Turn off's symbol, the lock screen's")
+            assertEquals(IphonePressStyle.QUIET, turnOff.style, "$kind: Turn off, a quiet row")
+            c.crashes.none()
         }
     }
 }

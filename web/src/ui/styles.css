@@ -666,6 +666,8 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
 .table td.mono, .table .mono { font-family: var(--mono); font-size: 12.5px; }
 .table tr.rowlink { cursor: pointer; transition: background 0.12s; }
 .table tr.rowlink:hover { background: var(--bg-input); }
+/* Health's cells with words of their own at phone width (the apps' words): drawn only there (the 560 px block). */
+.health-table .phone-part { display: none; }
 /* F80: inset outline because the row spans the scroll container edge-to-edge, so an
    outset ring would be clipped. a11y-webext--2: the row itself is no longer focusable
    (its keyboard affordance is now a real button in the first cell, so the <tr> can keep
@@ -759,8 +761,9 @@ input.token { font-size: 15px; color: var(--gold-bright); }
   /* Sort and filter share one row at equal width; a long choice is cut at its end. */
   .listctl { flex-wrap: nowrap; }
   .listctl select { flex: 1 1 0; min-width: 0; text-overflow: ellipsis; }
-  /* Health's table becomes stacked entries: the name on its own line, then strength, reuse and breaches in one
-     dimmed line, each after its column's word; the two-step column drops (the item's page says it). */
+  /* Health's table becomes stacked entries: the name on its own line, then one dimmed line as the apps' entry reads:
+     the strength, then the reuse and the breaches in the apps' words, each after a dot and with no column's word;
+     the two-step column drops (the item's page says it). */
   .table-scroll:has(.health-table) { overflow-x: visible; }
   .health-table thead { display: none; }
   .health-table tr { display: block; padding: 10px 12px; border-bottom: 1px solid var(--edge); }
@@ -768,18 +771,75 @@ input.token { font-size: 15px; color: var(--gold-bright); }
   .health-table td { display: inline; padding: 0; border-bottom: 0; font-size: 13px; color: var(--ink-dim); }
   .health-table td:first-child { display: block; font-size: 13.5px; color: inherit; margin-bottom: 2px; }
   .health-table td.totp-cell { display: none; }
-  .health-table td[data-label]::before { content: attr(data-label) " "; }
-  .health-table td[data-label] ~ td[data-label]::before { content: " · " attr(data-label) " "; }
-  /* A stacked entry leaves out a part with nothing to say: reuse where nothing is reused, breaches where none is known. */
+  /* Each part's words stay whole on a line. A dot ends the line of a part that another drawn part follows, held to its
+     last word by a no-break space, and the line breaks only after it: no line starts with a dot. */
+  .health-table td[data-label] > * { white-space: nowrap; }
+  .health-table td[data-label]:has(~ td[data-label]:not(.phone-omit))::after { content: "\00a0·"; }
+  .health-table td[data-label] ~ td[data-label]::before { content: " "; }
+  .health-table .wide-part { display: none; }
+  .health-table .phone-part { display: inline; }
+  /* A stacked entry leaves out a part with nothing to say: reuse where nothing is reused, breaches unless a scan found some. */
   .health-table td.phone-omit { display: none; }
   /* The vault's secondary buttons each take a full row. Words wider than even the full row wrap inside the button,
      centred and balanced, never past its edge. */
   .actions.stack { flex-direction: column; align-items: stretch; }
-  .actions.stack > button { width: 100%; min-height: 44px; white-space: normal; text-align: center; text-wrap: balance; }
+  .actions.stack > button { width: 100%; min-height: 44px; white-space: normal; text-align: center; text-wrap: balance; font-size: 15px; }
+  /* An action row's spacer stops taking room: the main button takes the free width, its words on one line, and the
+     next keeps its own width at the row's end; the row wraps only when the words do not fit side by side. */
+  .actions:has(> .spacer) { flex-wrap: wrap; }
+  .actions:has(> .spacer) > .spacer { display: none; }
+  .actions:has(> .spacer) > button { flex: 0 1 auto; }
+  .actions:has(> .spacer) > button.primary { flex: 1 1 auto; }
+  .actions:has(> .spacer) > .spacer + * { margin-left: auto; }
+  /* Cards keep a phone's usual 16 px side gutter. */
+  .sheet { padding-left: 16px; padding-right: 16px; }
+  /* A choice group's buttons size to their words, each on one line; the group still fills its row. */
+  .tabs button { flex: 1 1 auto; white-space: nowrap; }
 }
 @media (max-width: 430px) {
   /* Drop the userId text on the smallest phones; the connectivity dot + Lock stay. */
   .appbar .userid { display: none; }
+}
+
+/* ---- wide: 1024 px and wider ---- */
+/* The vault's page stands in two panes, the list and the item (Vault.tsx draws .panes there); every other view, Import
+   and Export among them, is one column at most 840 px wide. Narrower than 1024 px none of this applies. */
+@media (min-width: 1024px) {
+  .wrap { max-width: 840px; }
+  /* The two panes: a frame at most 1280 px wide, 24 px from the window's edges. */
+  .wrap:has(> .panes) { max-width: 1328px; padding: 0 24px; }
+  .panes { display: grid; grid-template-columns: 400px minmax(520px, 1fr); align-items: start; }
+  .pane-list { min-width: 0; padding-right: 24px; }
+  /* The list pane's toolbar in three rows: the search alone; "+ New" with Import, Export and Trash at the row's end
+     (a read-only copy, with no add and no import, keeps Export and Trash there); then sort and the filters in one row
+     at equal width, a long choice cut at its end, as at phone width. */
+  .pane-list .toolbar > input { flex: 1 1 100%; }
+  .pane-list .toolbar > button[aria-label="Import"],
+  .pane-list .toolbar:not(:has(> button[aria-label="Import"])) > .menu-wrap:has(> button[aria-label="Export"]) { margin-left: auto; }
+  /* "+ New" starts its row, so its menu opens from its left edge, under it inside the pane. */
+  .pane-list .toolbar > .menu-wrap:has(> button[aria-label="New item"]) > .menu { left: 0; right: auto; }
+  .pane-list .listctl { flex-wrap: nowrap; }
+  .pane-list .listctl select { flex: 1 1 0; min-width: 0; text-overflow: ellipsis; }
+  /* The item pane stays in view under the sticky appbar (its height is --appbar-h), fills the window below it so the
+     edge line runs to the window's foot, and scrolls on its own; the page scrolls the list, whose long form
+     (VirtualList) follows the page. */
+  .pane-item {
+    min-width: 0; padding: 0 0 24px 24px; border-left: 1px solid var(--edge);
+    position: sticky; top: var(--appbar-h, 0px); height: calc(100vh - var(--appbar-h, 0px));
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  /* The item's own column, from the pane's left edge: at most today's item column, so Edit and each Copy keep their
+     place beside their words however wide the window. */
+  .pane-body { max-width: 760px; }
+  /* The chosen row: a gold border on the rows' own fill, kept under the pointer; no bar at its side. */
+  .item.selected, .item.selected:hover { border-color: var(--gold); }
+  /* Nothing chosen while the list shows items: the diamond over one line. */
+  .pane-empty { text-align: center; color: var(--ink-dim); padding: 120px 24px; }
+  .pane-empty svg { color: var(--gold); }
+  .pane-empty p { margin: 14px 0 0; }
+  /* Health's seven tiles stand in one row of the column. */
+  .health-tiles { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .health-tiles .tile { padding-left: 8px; padding-right: 8px; }
 }
 
 /* ---- reduced motion (UI-audit #24, WCAG 2.3.3) ---- */

@@ -501,11 +501,11 @@ class IphoneVaultNoticeEveryPageTest {
             ),
             "sharing" to listOf(
                 "vault.sharing.back", "vault.sharing.title", "vault.sharing.vaults.title",
-                "vault.sharing.vault.<vault-1>.name", "vault.sharing.vault.<vault-1>.owner",
+                "vault.sharing.vault.<vault-1>.name",
                 "vault.sharing.vault.<vault-1>.members", "vault.sharing.vault.<vault-1>.rename",
                 "vault.sharing.vault.<vault-1>.moveEverything", "vault.sharing.vault.<vault-1>.copyItems",
                 "vault.sharing.vault.<vault-1>.delete",
-                "vault.sharing.vault.<vault-2>.name", "vault.sharing.vault.<vault-2>.owner",
+                "vault.sharing.vault.<vault-2>.name",
                 "vault.sharing.vault.<vault-2>.members", "vault.sharing.vault.<vault-2>.copyItems",
                 "vault.sharing.vault.<vault-2>.leave",
                 "vault.sharing.create.name", "vault.sharing.create", "vault.sharing.deleted.open", "vault.sharing.people",

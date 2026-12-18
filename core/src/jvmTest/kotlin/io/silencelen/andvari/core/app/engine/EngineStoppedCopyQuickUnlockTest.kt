@@ -136,12 +136,12 @@ class EngineStoppedCopyQuickUnlockTest {
 
     @Test fun theFillingSurfacesQuickUnlockOverAStoppedCopyOpensItStopped() = runBlocking<Unit> { withTimeout(120_000) {
         val live = open().also { it.e.app.lock(); it.e.server.seen.clear() }
-        val liveAnswer = (live.e.app as UnlockForFilling).quickUnlockForFilling(live.e.lockedScreen())
+        val liveAnswer = (live.e.app as UnlockForFilling).quickUnlockForFilling(live.e.lockedScreen(), null)
 
         val (pw, pwMarks) = byPassword()
         val b = lockedStopped()
         val before = b.e.mark()
-        val answer = (b.e.app as UnlockForFilling).quickUnlockForFilling(b.e.lockedScreen())
+        val answer = (b.e.app as UnlockForFilling).quickUnlockForFilling(b.e.lockedScreen(), null)
         assertEquals(liveAnswer, answer, "answers as over a copy that is not stopped")
         assertEquals(QuickUnlockResult.DONE, answer)
         b.e.assertStoppedOpen("quick unlock for filling")

@@ -58,6 +58,14 @@ internal object IphoneItemRows {
     const val HEALTH_BREACHED = "$HEALTH.breached"
     const val HEALTH_USED = "$HEALTH.used"
 
+    /**
+     * The root of the gaps that make a login's health lines a section of their own, its status: the gap before them and
+     * the gap after them. It stands outside [HEALTH], whose ids name the lines only.
+     */
+    const val STATUS = "vault.item.status"
+    const val STATUS_GAP = "$STATUS.gap"
+    const val STATUS_END = "$STATUS.end"
+
     /** The Delete press's id, before a dot and the item's id; the root of the question's and the message's ids. */
     const val DELETE = "vault.item.delete"
 
@@ -160,7 +168,6 @@ internal object IphoneItemRows {
         rows += form.back(BACK, IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), !busy) { actions.closeItem() }
         rows += IphoneRow.Title(NAME, IphoneText.Plain(d.name), false, false)
         rows += IphoneRow.Header(KIND, IphoneEntryKind.of(d.type), initial(d.name), IphoneText.Plain(kindLine(content, d)))
-        if (d.type == "login" && !hidden) rows += healthRows(content, d.itemId)
         // Each field is one field row; a hidden one stands only while the page is the model's.
         fun addSecret(id: String, label: IphonePlaceholder, f: SecretField, mono: Boolean, hiddenValue: IphoneText? = null, hiddenSpoken: IphoneText? = null) {
             if (page != null) rows += secretRows(form, page, id, label, f, mono, busy, actions, hiddenValue, hiddenSpoken)
@@ -211,6 +218,8 @@ internal object IphoneItemRows {
             addField(PASSKEY, IphonePlaceholder.ITEM_PASSKEY, passkey.rpId, true)
             if (page != null && canDelete(d, content.state)) rows += passkeyRows(form, page, d, busy, actions)
         }
+        // A login's health lines: a section of their own under its fields and the one-time code's section.
+        if (d.type == "login" && !hidden) addHealthSection(rows, content, d.itemId)
         if (page != null) rows += fileRows(form, page, content, d, busy, actions)
         if (page != null) rows += historyRows(form, page, content, busy, actions)
         if (page != null && canDelete(d, content.state)) {
@@ -738,9 +747,28 @@ internal object IphoneItemRows {
     }
 
     /**
-     * A login's health as Android's page draws it under the kind line, from what the device holds and with no call: its
-     * strength (in the error look when weak), how many other logins use the same password and, once known, its breaches,
-     * each bad mark in the error look; then when it was last used. A login with no password has no health entry
+     * A login's health lines ([healthRows]) added to [rows] as a section of their own, between two gaps as the one-time
+     * code's section stands. The gap before them is left out where [rows] end with a gap already (the one-time code's
+     * section, where it is the last of the fields), so no two gaps stand together. Nothing, and no gap, where there is no
+     * line.
+     */
+    private fun addHealthSection(rows: MutableList<IphoneRow>, content: VaultContent, itemId: String) {
+        val lines = healthRows(content, itemId)
+        if (lines.isEmpty()) return
+        addGap(rows, STATUS_GAP)
+        rows += lines
+        addGap(rows, STATUS_END)
+    }
+
+    /** A gap under [id] added to [rows], only after a row that is not a gap: no two gaps stand together. */
+    private fun addGap(rows: MutableList<IphoneRow>, id: String) {
+        if (rows.lastOrNull() !is IphoneRow.Gap) rows += IphoneRow.Gap(id)
+    }
+
+    /**
+     * A login's health as Android's page says it, from what the device holds and with no call: its strength (in the
+     * error look when weak), how many other logins use the same password and, once known, its breaches, each bad mark in
+     * the error look; then when it was last used. A login with no password has no health entry
      * ([VaultContent.itemHealth]) and only says when it was last used, from its age ([VaultContent.loginAges]), where it
      * has one. Each read is asked once for the drawing, the ages only where the health has no entry for [itemId].
      */

@@ -188,7 +188,9 @@ private fun KitNotMade(model: TrustModel, s: AppSnapshot, kit: KitScreen) {
             model.run({ this.kit.retryKit(kit, typed) }) { password = "" }
         }
     }
-    WindowHead(null, kit.instance)
+    // No server name in the head: on the step that asks for the password, the two lines below name the server by
+    // the address this client holds, and nothing the server says about itself stands beside the field.
+    WindowHead(null)
     Say(
         when {
             kit.checkFailed -> UiText.of(CopyKey.KIT_THREE_WRONG_ENTER_PASSWORD)
@@ -197,9 +199,10 @@ private fun KitNotMade(model: TrustModel, s: AppSnapshot, kit: KitScreen) {
         },
     )
     Gap()
-    // A screen that asks for an existing account's master password names the account and the instance (§4.4).
-    Say(UiText.Plain(fillCopy(CopyKey.MASTER_PASSWORD_FOR, kit.email, kit.instance.name, kit.instance.origin)), style = MaterialTheme.typography.titleSmall)
-    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }) { password = it }
+    // A screen that asks for an existing account's master password names the account by its email and the server by the
+    // full origin this computer holds (section 4.4); the server's own name is not shown there.
+    namingLines(kit.email, kit.instance)?.let { TwoQuietLines(it) }
+    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }, named = namingLines(kit.email, kit.instance)) { password = it }
     // A wrong master password: a red line under the field, with no panel and nothing to close (other failures keep the panel).
     model.said.collectAsState().value
     kitWrongPasswordLine(model.saidOn(s), kit)?.let { Say(it, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }, color = MaterialTheme.colorScheme.error) }

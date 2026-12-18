@@ -381,13 +381,13 @@ class IphoneRowsUnheldCasesTest {
         b.open()
         val p = IphoneSharingRows
         val plainParts = b.lineParts("plain")
-        assertEquals(listOf(p.NAME, p.OWNER, p.HISTORY_HINT), plainParts, "a plain state draws no log line")
+        assertEquals(listOf(p.NAME, p.HISTORY_HINT), plainParts, "a plain state draws no log line")
         val plainPresses = b.allParts("plain").filter { it !in plainParts }
         assertTrue(plainPresses.isNotEmpty(), "the bed: the plain vault draws presses: ${b.allParts("plain")}")
         for (s in states) {
             val id = "s-${s.name}"
             val parts = b.lineParts(id)
-            assertEquals(listOf(p.NAME, p.OWNER, p.LOG, p.HISTORY_HINT), parts, "$s: the log line stands between the owner and the hint")
+            assertEquals(listOf(p.NAME, p.LOG, p.HISTORY_HINT), parts, "$s: the log line stands between the name and the hint")
             assertEquals(plainParts, parts.filter { it != p.LOG }, "$s: no other line of the vault changes")
             val seenPresses = b.allParts(id).filter { it !in parts }
             val wantPresses = if (s == VaultLogState.PURGED) plainPresses.filter { it != p.MEMBERS && it != p.LEAVE } else plainPresses

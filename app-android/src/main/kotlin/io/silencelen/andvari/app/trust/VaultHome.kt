@@ -196,7 +196,7 @@ internal fun VaultList(
     val fieldTop = remember { mutableIntStateOf(0) }
     val fieldFocused = remember { mutableStateOf(false) }
     PullToRefreshBox(isRefreshing = state.busy, onRefresh = { scope.launchOvertakable { c.refresh() } }) {
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(16.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp)) {
             item(key = "header") {
                 Column {
                     header()

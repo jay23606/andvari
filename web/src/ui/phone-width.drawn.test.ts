@@ -50,8 +50,8 @@ async function drawnAt(width: number): Promise<DrawnVault> {
 }
 
 describe("the toolbar at phone width", () => {
-  it("control: wider than 560 px the three add buttons stand as they are", async () => {
-    const screen = await drawnAt(1440);
+  it("control: wider than 560 px and narrower than the two panes, the three add buttons stand as they are", async () => {
+    const screen = await drawnAt(1000);
     expect(buttonsNamed(screen.page, "+ Login")).toHaveLength(1);
     expect(buttonsNamed(screen.page, "+ Note")).toHaveLength(1);
     expect(buttonNamed(screen.page, "+ Login").getAttribute("aria-haspopup")).toBeNull();
@@ -59,7 +59,7 @@ describe("the toolbar at phone width", () => {
 
   it("at 390 px one add button opens a menu of the kinds, so the toolbar keeps one row", async () => {
     const screen = await drawnAt(390);
-    const add = buttonNamed(screen.page, "+ Login");
+    const add = buttonNamed(screen.page, "+ New");
     expect(add.getAttribute("aria-haspopup")).toBe("menu");
     expect(buttonsNamed(screen.page, "+ Note")).toHaveLength(0);
     await click(add);
@@ -95,10 +95,10 @@ describe("Health at phone width", () => {
     expect(rule(p, ".health-table td")).toMatch(/color: var\(--ink-dim\)/);
     expect(rule(p, ".health-table td:first-child")).toMatch(/display: block/);
     expect(rule(p, ".health-table td.totp-cell")).toMatch(/display: none/);
-    expect(rule(p, ".health-table td[data-label]::before")).toMatch(/content: attr\(data-label\)/);
+    expect(p).not.toContain("attr(data-label)");
   });
 
-  it("a stacked entry says reuse only where reused and breaches only where known", async () => {
+  it("a stacked entry says reuse only where reused and breaches only where a scan found some", async () => {
     expect(rule(phone(), ".health-table td.phone-omit")).toMatch(/display: none/);
     openPage().happyDOM.setViewport({ width: 390, height: 844 });
     const { bob } = await family();
@@ -117,16 +117,16 @@ describe("Health at phone width", () => {
     expect(cells("bank").reused.textContent).toBe("no");
     // A reused one keeps its reuse part.
     expect(cells("twin-a").reused.classList.contains("phone-omit")).toBe(false);
-    expect(cells("twin-a").reused.textContent).toBe("1 other");
+    expect(cells("twin-a").reused.querySelector(".phone-part")?.textContent).toBe("Also used by 1 other login");
     // No scan has run, so no breach state is known: no breaches part on any row.
     for (const name of ["bank", "twin-a", "twin-b"]) expect(cells(name).breaches.classList.contains("phone-omit"), name).toBe(true);
     // The strength part always stands.
     expect(screen.page.querySelectorAll('.health-table td[data-label="Strength"].phone-omit')).toHaveLength(0);
-    // Once a scan has answered, the breach state is known and its part stands.
+    // Once a scan has answered none, the wide table says none and the stacked entry adds nothing, as the apps do.
     await click(buttonNamed(screen.page, "Scan for breaches"));
     await settle(40);
     for (const name of ["bank", "twin-a", "twin-b"]) {
-      expect(cells(name).breaches.classList.contains("phone-omit"), name).toBe(false);
+      expect(cells(name).breaches.classList.contains("phone-omit"), name).toBe(true);
       expect(cells(name).breaches.textContent, name).toBe("none");
     }
   }, 120_000);

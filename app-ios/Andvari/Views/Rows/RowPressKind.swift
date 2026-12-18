@@ -180,6 +180,8 @@ private enum RowPressIds {
         "vault.settings.pages.health",
         "vault.settings.pages.trash",
         "vault.settings.pages.import",
+        "vault.settings.backup.backup",
+        "vault.settings.backup.csv",
     ]
 
     static let pagePatterns = [

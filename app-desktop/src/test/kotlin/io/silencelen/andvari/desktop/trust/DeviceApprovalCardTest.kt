@@ -130,18 +130,18 @@ class DeviceApprovalCardTest {
     /** The window on Settings, where the approve card stands in the devices section. */
     private fun settings(m: TrustModel): Window = Window(m).also { it.press(UiText.ph(Placeholder.SETTINGS).shown()) }
 
-    /** In [w], the card for [shown]: the approval's line, the why line, the field's own line, then the field, empty. */
+    /** In [w], the card for [shown]: the approval's line, the why line, the field's two naming lines, then the field, empty. */
     private fun assertCardShows(w: Window, api: DesktopAppApi, m: TrustModel, shown: DeviceLinkHost.Approvable, what: String) {
         val ask = UiText.ph(Placeholder.DEVICE_LINK_APPROVE, shown.deviceName, shown.platform.wireName).shown()
         val askBox = assertNotNull(w.bounds(ask), "$what: the approval's line: ${w.lines()}")
         val whyBox = assertNotNull(w.bounds(why), "$what: the why line: ${w.lines()}")
         val field = w.at(w.cardField(why))
         assertTrue(askBox.top < whyBox.top && whyBox.bottom <= field.top, "$what: the approval's line, the why line, then the field")
-        // Between the why line and the field stands only the field's own line, naming the account and the server (the line
-        // said at the window's foot is not the card's).
+        // Between the why line and the field stand only the field's two naming lines, the account's email and the server's
+        // full origin as drawn (the line said at the window's foot is not the card's).
         val foot = m.saidOn(api.snapshot)?.text?.shown()
         val between = w.placed().filter { (b, t) -> b.top >= whyBox.bottom && b.bottom <= field.top && t != foot }.map { it.second }
-        assertEquals(listOfNotNull(masterPasswordFor(api.snapshot)?.shown()), between, "$what: one line between the why line and the field")
+        assertEquals(namingLines(api.snapshot.account?.email, api.snapshot.instance?.label).let { listOfNotNull(it?.account?.let(::emailBreaks), it?.origin?.let(::originBreaks)) }, between, "$what: the two naming lines between the why line and the field")
         assertEquals("", w.typedIn(w.cardField(why)), "$what: the field is empty")
     }
 

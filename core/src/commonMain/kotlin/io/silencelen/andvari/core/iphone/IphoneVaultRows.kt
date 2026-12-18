@@ -970,8 +970,9 @@ internal object IphoneVaultRows {
         rows += IphoneRow.Title(SETTINGS_BACKUP_TITLE, IphoneSentences.placeholder(IphonePlaceholder.VAULT_BACKUP), true, false)
         said?.let { rows += IphoneRow.Line(SETTINGS_BACKUP_SAID, it, IphoneLineLook.ERROR) }
         val backup = backupEnabled(s.busy, state)
-        rows += exportPress(form, SETTINGS_BACKUP_BACKUP, IphonePlaceholder.EXPORT_BACKUP, IphonePressStyle.MAIN, backup, ExportKind.BACKUP, actions)
-        rows += exportPress(form, SETTINGS_BACKUP_CSV, IphonePlaceholder.EXPORT_CSV, IphonePressStyle.SECOND, backup, ExportKind.CSV, actions)
+        // Two quiet rows that open the export page; Settings draws no main press.
+        rows += exportPress(form, SETTINGS_BACKUP_BACKUP, IphonePlaceholder.EXPORT_BACKUP, IphonePressStyle.QUIET, backup, ExportKind.BACKUP, actions, SYMBOL_EXPORT_BACKUP)
+        rows += exportPress(form, SETTINGS_BACKUP_CSV, IphonePlaceholder.EXPORT_CSV, IphonePressStyle.QUIET, backup, ExportKind.CSV, actions)
         state.storage?.let { rows += storageRows(it) }
         rows += IphoneAutofillRows.rows(form, model, s.busy, contentBusy, actions)
         rows += IphoneQuickUnlockRows.rows(form, model, account.quickUnlock, s, contentBusy, actions)
@@ -1078,9 +1079,15 @@ internal object IphoneVaultRows {
         )
     }
 
-    /** A press of the section Vault backup: it asks the engine to open an export of [kind] ([IphoneActions.openExport]). */
-    private fun exportPress(form: IphoneForm, id: String, words: IphonePlaceholder, style: IphonePressStyle, enabled: Boolean, kind: ExportKind, actions: IphoneActions): IphoneRow =
-        form.press(id, IphoneSentences.placeholder(words), null, style, enabled, false, emptyList()) { _, run ->
+    /** The system symbol that leads the words of the section Vault backup's backup press ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_EXPORT_BACKUP = "square.and.arrow.up"
+
+    /**
+     * A press of the section Vault backup: it asks the engine to open an export of [kind] ([IphoneActions.openExport]).
+     * [symbol]: the system symbol that leads its words, null for none.
+     */
+    private fun exportPress(form: IphoneForm, id: String, words: IphonePlaceholder, style: IphonePressStyle, enabled: Boolean, kind: ExportKind, actions: IphoneActions, symbol: String? = null): IphoneRow =
+        form.press(id, IphoneSentences.placeholder(words), null, style, enabled, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
             actions.openExport(kind) { run.done() }
         }
 

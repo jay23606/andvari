@@ -240,7 +240,10 @@ class IphoneExportPageTest {
         assertEquals(IphonePlaceholder.VAULT_BACKUP, placeholderOf(assertIs<IphoneRow.Title>(b.row(SECTION_TITLE)).text))
         assertEquals(IphonePlaceholder.EXPORT_BACKUP, placeholderOf(b.press(BACKUP).label))
         assertEquals(IphonePlaceholder.EXPORT_CSV, placeholderOf(b.press(CSV).label))
-        assertEquals(IphonePressStyle.MAIN, b.press(BACKUP).style)
+        assertEquals(IphonePressStyle.QUIET, b.press(BACKUP).style)
+        assertEquals(IphonePressStyle.QUIET, b.press(CSV).style)
+        assertEquals("square.and.arrow.up", b.press(BACKUP).symbol)
+        assertEquals(null, b.press(CSV).symbol)
         assertTrue(b.press(BACKUP).enabled)
         assertTrue(b.press(CSV).enabled)
 

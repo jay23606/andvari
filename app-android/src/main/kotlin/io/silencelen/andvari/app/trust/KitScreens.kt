@@ -180,9 +180,11 @@ private fun KitNotMade(model: TrustModel, s: AppSnapshot, kit: KitScreen) {
         },
     )
     Gap()
-    // A screen that asks for an existing account's master password names the account and the instance (§4.4).
-    Say(UiText.Plain(fillCopy(CopyKey.MASTER_PASSWORD_FOR, kit.email, kit.instance.name, kit.instance.origin)), style = MaterialTheme.typography.titleSmall)
-    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password) {
+    // A screen that asks for an existing account's master password names whose vault and which server (section 4.4), in two
+    // quiet lines: the account's email and the server's full origin, never the name the server gives itself.
+    val kitLines = naming(kit.email, kit.instance)
+    TwoQuietLines(kitLines)
+    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD).shown(), password, description = kitLines.fieldDescription) {
         model.touched()
         password = it
     }

@@ -367,7 +367,7 @@ class KeysAtServerOnPhoneTest {
         assertFalse(locked.quickUnlock, "quick unlock is not offered")
         assertFalse(locked.signedOutByServer, "no \"Sign in again\" either: the session stands")
         assertEquals(VaultUnlockResult.KEYS_AT_SERVER_UNREACHABLE, m.unlockWith())
-        assertEquals(VaultUnlockResult.KEYS_AT_SERVER_UNREACHABLE, overlayUnlock(m.api, m.locked(), strong), "the fill unlock window")
+        assertEquals(VaultUnlockResult.KEYS_AT_SERVER_UNREACHABLE, overlayUnlock(m.api, m.locked(), strong, null), "the fill unlock window")
         val quick = m.done { quickUnlock(m.locked()) }
         trace += "quick unlock asked anyway: $quick"
         assertNull(m.content.value, "nothing opened")
@@ -379,7 +379,7 @@ class KeysAtServerOnPhoneTest {
         assertNotNull(again.locked().keysAtServerLine)
         assertFalse(again.locked().quickUnlock)
         assertEquals(VaultUnlockResult.KEYS_AT_SERVER_UNREACHABLE, again.unlockWith())
-        assertEquals(VaultUnlockResult.KEYS_AT_SERVER_UNREACHABLE, overlayUnlock(again.api, again.locked(), strong))
+        assertEquals(VaultUnlockResult.KEYS_AT_SERVER_UNREACHABLE, overlayUnlock(again.api, again.locked(), strong, null))
         assertNull(again.content.value, "nothing opened after a restart")
 
         // What the phone keeps: both catches, sealed; no caught password readable anywhere.

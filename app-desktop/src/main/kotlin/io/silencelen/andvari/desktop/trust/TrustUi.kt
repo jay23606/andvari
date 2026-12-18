@@ -105,6 +105,14 @@ import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.CopyLine
 import io.silencelen.andvari.core.app.InstanceLabel
+import io.silencelen.andvari.core.app.EntryScreen
+import io.silencelen.andvari.core.app.LockedScreen
+import io.silencelen.andvari.core.app.MasterPasswordPrompt
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.style.Hyphens
 import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.desktop.BrandRune
@@ -829,26 +837,155 @@ internal fun noCopyOrCut(manager: androidx.compose.foundation.text.TextContextMe
     }
 
 /**
+ * The master-password field of a signed-in prompt, under the two quiet lines that say whose password it is and where
+ * it is sent ([TwoQuietLines]); the field is described by both.
+ */
+@Composable
+internal fun MasterPasswordField(s: AppSnapshot, value: String, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
+    namingLines(s.account?.email, s.instance?.label)?.let { TwoQuietLines(it) }
+    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), value, onEnter = onEnter, named = namingLines(s.account?.email, s.instance?.label), onChange = onChange)
+}
+
+/** Characters an email loses before it is shown or spoken: direction controls, zero-width characters, line breaks. */
+private val EMAIL_DROPPED: Set<Int> = buildSet {
+    addAll(0x202A..0x202E)
+    addAll(0x2066..0x2069)
+    add(0x200E)
+    add(0x200F)
+    add(0x061C)
+    addAll(0x200B..0x200D)
+    add(0x2060)
+    add(0xFEFF)
+    add(0x000A)
+    add(0x000D)
+    add(0x2028)
+    add(0x2029)
+    add(0x0085)
+}
+
+/** [email] as a screen shows and says it: without [EMAIL_DROPPED]'s characters, trimmed; null when nothing is left. */
+internal fun cleanedEmail(email: String?): String? {
+    if (email == null) return null
+    val out = StringBuilder(email.length)
+    var i = 0
+    while (i < email.length) {
+        val cp = email.codePointAt(i)
+        if (cp !in EMAIL_DROPPED) out.appendCodePoint(cp)
+        i += Character.charCount(cp)
+    }
+    return out.toString().trim().ifEmpty { null }
+}
+
+/**
+ * Whose master password a screen asks for and where it is sent: the account's email, cleaned ([cleanedEmail]), or
+ * null where the screen names none; and the server's full origin exactly as this computer holds it, the address the
+ * password goes to. The server's own name is not part of it: it is the server's word about itself.
+ */
+internal class NamingLines(val account: String?, val origin: String) {
+    /** The account line as a screen reader says it: "Account, " and the email. */
+    val spokenAccount: String get() = UiText.ph(Placeholder.ACCOUNT_LINE_SPOKEN, account.orEmpty()).shown()
+
+    /** The server line as a screen reader says it: "Server, " and the whole origin, never the drawn text's wrap points. */
+    val spokenServer: String get() = UiText.ph(Placeholder.SERVER_LINE_SPOKEN, origin).shown()
+
+    /** The master password field's description: both lines in one, or the server line alone where no account is named. */
+    val described: String get() = account?.let { UiText.ph(Placeholder.PASSWORD_FIELD_DESCRIBED, it, origin).shown() } ?: spokenServer
+}
+
+/** The lines for [email] on [label]'s server; null only when no server is known. No email, or a blank one, names the server alone. */
+internal fun namingLines(email: String?, label: InstanceLabel?): NamingLines? = label?.let { NamingLines(cleanedEmail(email), it.origin) }
+
+/** The lines for a password prompt of the shared code: its account's email where it has one, and its server. */
+internal fun promptNaming(prompt: MasterPasswordPrompt): NamingLines = NamingLines(cleanedEmail(prompt.email), prompt.instance.origin)
+
+/** The lock's lines: the kept account and its server. */
+internal fun lockNaming(locked: LockedScreen): NamingLines = promptNaming(locked.prompt)
+
+/**
+ * The sign-in's lines: the server alone, before and after an email is typed. The email is its own field on that screen,
+ * so a line above it would only repeat it; the password field is still described by both ([namingLines]).
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun signInNaming(screen: EntryScreen.SignIn, typedEmail: String): NamingLines = NamingLines(null, screen.prompt.instance.origin)
+
+/** A zero-width space: a place a line may wrap, drawn as nothing. */
+private val WRAP_POINT = Char(0x200B)
+
+/** A word joiner: drawn as nothing, it keeps a line from wrapping on either side of it. */
+private val NO_WRAP = Char(0x2060)
+
+/**
+ * [text] as drawn, with a [NO_WRAP] after each "-", so no drawn line ever ends with a "-": a line that did would read as a
+ * hyphen the wrap added, and a reader would drop it ("andvari-" over "pass.com" reads as andvaripass.com). What is
+ * spoken, and what describes a field, is [text] itself.
+ */
+internal fun hyphensKept(text: String): String = text.replace("-", "-$NO_WRAP")
+
+/** [text] as drawn: a [WRAP_POINT] after each of [marks] from [from] on, and no line ending with a "-" ([hyphensKept]). */
+private fun wrapPointsAfter(text: String, from: Int, marks: String): String {
+    val out = StringBuilder(text.length + 16).append(text, 0, from)
+    for (i in from until text.length) {
+        out.append(text[i])
+        if (text[i] in marks) out.append(WRAP_POINT)
+    }
+    return hyphensKept(out.toString())
+}
+
+/**
+ * [origin] as drawn: a wrap point after each "/" and "." after its scheme, so a long origin wraps there and a line ends
+ * with the "/" or "." it wrapped after. A line that ended before a "." could look like a whole address of its own
+ * ("https://andvaripass.com" over ".evil.example"). No line ends with one of its "-" ([hyphensKept]). Only the drawn
+ * text carries these marks; what is spoken and what describes a field is the origin itself.
+ */
+internal fun originBreaks(origin: String): String = wrapPointsAfter(origin, origin.indexOf("://").let { if (it < 0) 0 else it + 3 }, "/.")
+
+/**
+ * [email] as drawn: a wrap point after each "@", "_", "." and "/", so a long email wraps there and a line ends with the
+ * mark it wrapped after; none of them reads as a mark the wrap added or dropped. No line ends with one of its "-"
+ * ([hyphensKept]). Only the drawn text carries these marks; what is spoken and what describes a field is the email itself.
+ */
+internal fun emailBreaks(email: String): String = wrapPointsAfter(email, 0, "@_./")
+
+/**
+ * The two quiet lines above a master password field (section 4.4): a person icon and the account's email, then a server icon
+ * and the server's full origin in the fixed-width face. Centred, in the quiet colour at the body size, 4 dp apart; never
+ * cut, never hyphenated: each line wraps only at its wrap points ([emailBreaks], [originBreaks]), and neither line ends
+ * with a "-" ([hyphensKept]). Each line is read with what it is
+ * ("Account, ...", "Server, ..."); the icons are not read. Where no account is named, the server line stands alone.
+ */
+@Composable
+internal fun TwoQuietLines(lines: NamingLines) {
+    val tone = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center, hyphens = Hyphens.None)
+    // 8 dp under the lines and the field's own 4 dp above it: 12 dp from the lines to the field's label.
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        lines.account?.let { QuietLine(Icons.Default.Person, AnnotatedString(emailBreaks(it)), lines.spokenAccount, style, tone) }
+        val drawn = originBreaks(lines.origin)
+        QuietLine(Icons.Default.Dns, monospacedOrigin(drawn, drawn), lines.spokenServer, style, tone)
+    }
+}
+
+/** One of [TwoQuietLines]: [icon] at the text's size and colour, set on its first line, then [text], read as [spoken]. */
+@Composable
+private fun QuietLine(icon: androidx.compose.ui.graphics.vector.ImageVector, text: AnnotatedString, spoken: String, style: TextStyle, tone: Color) {
+    val density = LocalDensity.current
+    val size = with(density) { style.fontSize.toDp() }
+    val line = if (style.lineHeight.isSp) with(density) { style.lineHeight.toDp() } else size
+    Row {
+        Icon(icon, null, Modifier.padding(top = maxOf(0.dp, (line - size) / 2)).size(size), tint = tone)
+        Spacer(Modifier.width(6.dp))
+        Text(text, Modifier.weight(1f, fill = false).semantics { contentDescription = spoken }, color = tone, style = style)
+    }
+}
+
+/**
  * A secret field: hidden until its own toggle shows it; the toggle names the field it belongs to. [revealed], when
  * given, is the shown state's holder, so a caller can show what it filled in (the generator).
  */
-/**
- * Design point 6 (§4.4): the line above every field that asks for the master password, naming the account, the
- * instance and its origin ([CopyKey.MASTER_PASSWORD_FOR]). Null only before any instance is on show, which no signed-in
- * prompt is; the field then still names nothing it does not know.
- */
-internal fun masterPasswordFor(s: AppSnapshot): UiText? {
-    val label = s.instance?.label ?: return null
-    return UiText.Plain(fillCopy(CopyKey.MASTER_PASSWORD_FOR, s.account?.email.orEmpty(), label.name, label.origin))
-}
-
-/** The master-password field of a signed-in prompt, with the line that names whose password it is ([masterPasswordFor]). */
-@Composable
-internal fun MasterPasswordField(s: AppSnapshot, value: String, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
-    masterPasswordFor(s)?.let { Say(it, style = MaterialTheme.typography.bodySmall) }
-    SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), value, onEnter = onEnter, onChange = onChange)
-}
-
 @Composable
 internal fun SecretField(
     label: UiText,
@@ -856,13 +993,16 @@ internal fun SecretField(
     onEnter: (() -> Unit)? = null,
     revealed: MutableState<Boolean>? = null,
     description: UiText? = null,
+    named: NamingLines? = null,
     onChange: (String) -> Unit,
 ) {
     val own = remember { mutableStateOf(false) }
     var show by (revealed ?: own)
     val enter = onEnter?.let { guarded(onClick = it) }
     // [description]: a line drawn elsewhere that a screen reader reads with the field, word for word; nothing is drawn.
-    val described = if (description != null) Modifier.semantics { contentDescription = description.shown() } else Modifier
+    // [named]: whose password the field asks for and where it is sent, read with the field after its label.
+    val said = listOfNotNull(description?.shown(), named?.described)
+    val described = if (said.isNotEmpty()) Modifier.semantics { this[SemanticsProperties.ContentDescription] = said } else Modifier
     // Held kept in an editor: the fixed stand-in, heard as unchanged; its Show asks and shows what a yes fills in.
     val kept = LocalKeptField.current?.takeIf { it.kept }
     OutlinedTextField(

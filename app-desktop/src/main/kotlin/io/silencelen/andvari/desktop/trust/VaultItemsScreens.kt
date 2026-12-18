@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -67,11 +69,20 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlin.math.hypot
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -175,13 +186,21 @@ internal fun VaultItemsSection(model: TrustModel, endLineStands: Boolean = false
     val importing = state.csvImport
     val exporting = state.exporting
     val health = state.health
-    // The list is the only one that scrolls by itself (a lazy list, as the current app's); every other view is a
-    // column that scrolls under the toolbar, with what needs the person at its top.
-    if (health == null && importing == null && exporting == null && trash == null && history == null && e == null && detail == null) {
-        return VaultItemsList(model, c, state, header, onNew = { if (!offerSaving) editing = Editing(it, null) }, endLineStands = endLineStands, addOffered = !offerSaving) { open = it }
-    }
-    WritesHeldColumn(writesHeld, Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
-        header()
+    // A wide window shows the list and what is open beside it; vault health, the trash, Import and Export still take the
+    // page, in one centred column.
+    val wide = LocalWideWindow.current
+    val pageView = health != null || importing != null || exporting != null || trash != null
+    val twoPanes = wide && !pageView
+    // What the wide window's list shows, for the keys that move along it and for the item pane's empty state.
+    val rows = remember(unlocks) { mutableStateOf(emptyList<String>()) }
+    val paneList = rememberLazyListState()
+    // Each Esc pressed in a wide window's editor; the editor asks its leave question for one pressed while it is open.
+    var escapes by remember(unlocks) { mutableStateOf(0) }
+    // Every view but the list is a column that scrolls under the toolbar, with what needs the person at its top. The
+    // same column is drawn in place of the list and, in a wide window, in the item pane beside it.
+    val opened: @Composable () -> Unit = { WritesHeldColumn(writesHeld, Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        // Beside the list the header stands over the list.
+        if (!twoPanes) header()
         offerSaid?.takeIf { e == null && detail?.itemId == it.itemId }?.let { s ->
             // A save that waits is said by the content's own notice first (the detail draws none), then the site step.
             if (s.step == NewPasswordStep.WAITING_THEN_SITE) ContentSaid(model, c, state, told = false)
@@ -226,13 +245,39 @@ internal fun VaultItemsSection(model: TrustModel, endLineStands: Boolean = false
             exporting != null -> ExportPanel(model, c, exporting)
             trash != null -> TrashView(model, c, state, trash)
             history != null -> HistoryView(model, c, state, history)
-            e != null -> ItemEditor(model, c, state, e, e.itemId?.let { id -> guardedRead(null, null) { c.itemDetail(id) } }) { editing = null }
-            // Edit opens the item's editor as it is stored; never while the offer's save runs.
-            detail != null -> ItemDetailView(model, c, state, detail, editOffered = !offerSaving, onEdit = {
+            e != null -> ItemEditor(model, c, state, e, e.itemId?.let { id -> guardedRead(null, null) { c.itemDetail(id) } }, escapes) { editing = null }
+            // Edit opens the item's editor as it is stored; never while the offer's save runs. The item's page beside the
+            // list needs no Back: the list is in view.
+            detail != null -> ItemDetailView(model, c, state, detail, editOffered = !offerSaving, backOffered = !twoPanes, onEdit = {
                 if (!offerSaving) editing = Editing(detail.type, detail.itemId)
             }) { open = null }
         }
+    } }
+    if (twoPanes) {
+        val d = detail
+        return TwoPaneFrame(
+            rows = rows.value, selected = open, editing = e != null, listState = paneList,
+            onSelect = { open = it },
+            onEnter = { if (d != null && d.editable && !offerSaving) editing = Editing(d.type, d.itemId) },
+            onEscape = { escapes++ },
+            list = {
+                VaultItemsList(
+                    model, c, state, header, onNew = { if (!offerSaving) editing = Editing(it, null) }, listState = paneList,
+                    endLineStands = endLineStands, addOffered = !offerSaving, selectable = true, selected = open, onRows = { rows.value = it },
+                ) { open = it }
+            },
+        ) {
+            // Nothing open: the empty mark and its line while the list shows a row, and nothing while it shows none.
+            if (history == null && e == null && detail == null) {
+                if (rows.value.isNotEmpty()) ItemPaneEmpty()
+            } else ItemPaneContent(opened)
+        }
     }
+    // The list is the only one that scrolls by itself (a lazy list, as the current app's).
+    if (health == null && importing == null && exporting == null && trash == null && history == null && e == null && detail == null) {
+        return VaultItemsList(model, c, state, header, onNew = { if (!offerSaving) editing = Editing(it, null) }, endLineStands = endLineStands, addOffered = !offerSaving) { open = it }
+    }
+    PageFrame(wide, opened)
 }
 
 /**
@@ -500,13 +545,18 @@ internal val SEARCH_ROW_MIN_WIDTH = 600.dp
 @Composable
 internal fun VaultItemsList(
     model: TrustModel, c: VaultContent, state: ContentState, header: @Composable () -> Unit, onNew: (String) -> Unit,
-    listState: LazyListState = rememberLazyListState(), endLineStands: Boolean = false, addOffered: Boolean = true, onOpen: (String) -> Unit,
+    listState: LazyListState = rememberLazyListState(), endLineStands: Boolean = false, addOffered: Boolean = true,
+    selectable: Boolean = false, selected: String? = null, onRows: (List<String>) -> Unit = {}, onOpen: (String) -> Unit,
 ) {
     // As the current app's: fresh at each unlock (a filter that outlived a session would read as missing items).
     var typeFilter by remember(c) { mutableStateOf<String?>(null) }
     var vaultFilter by remember(c) { mutableStateOf<String?>(null) }
     var sort by remember(c) { mutableStateOf(ListSort.NAME) }
     val shown = listRows(state, typeFilter, vaultFilter, sort)
+    // The rows shown, in their order, for a wide window's keys and its item pane; where rows can be [selectable], the
+    // one [selected] is marked as the item open beside the list.
+    val ids = shown.map { it.itemId }
+    LaunchedEffect(ids) { onRows(ids) }
     // Every login's health in one pass, kept by the shared code until the items, their uses or the verdicts change.
     val health = guardedRead(null, emptyMap()) { c.itemHealth() }
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
@@ -552,7 +602,9 @@ internal fun VaultItemsList(
             }
         } else {
             items(shown, key = { it.itemId }) { item ->
-                ItemRow(item, sharedMark(item), health[item.itemId]) { onOpen(item.itemId) }
+                SelectableRow(if (selectable) item.itemId == selected else null) {
+                    ItemRow(item, sharedMark(item), health[item.itemId]) { onOpen(item.itemId) }
+                }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -996,7 +1048,7 @@ internal fun HistoryView(model: TrustModel, c: VaultContent, state: ContentState
     }
 }
 
-/** The words for a kind of item ([ItemSummary.type]), as the current app's tag at a row's right. */
+/** The words for a kind of item ([ItemSummary.type]), as the item's own view says them. A row shows its tile instead. */
 internal fun kindWord(type: String): Placeholder = when (type) {
     "login" -> Placeholder.KIND_LOGIN
     "card" -> Placeholder.KIND_CARD
@@ -1031,7 +1083,7 @@ internal fun HealthLine(h: ItemHealthLine) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Say(UiText.ph(Placeholder.HEALTH_STRENGTH, h.strength), style = small, color = if (h.weak) warn else quiet)
         if (h.reused > 0) Say(reusedLine(h.reused), style = small, color = warn)
-        h.breaches?.takeIf { it > 0 }?.let { Say(UiText.ph(Placeholder.HEALTH_BREACHED, it.toString()), style = small, color = warn) }
+        h.breaches?.takeIf { it > 0 }?.let { Say(breachedLine(it), style = small, color = warn) }
         h.lastUsedAt?.let { Say(UiText.ph(Placeholder.HEALTH_LAST_USED, healthDay(it)), style = small, color = quiet) }
     }
 }
@@ -1040,17 +1092,19 @@ internal fun HealthLine(h: ItemHealthLine) {
 internal fun healthDay(ms: Long): String = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(ms))
 
 /**
- * An item in the list, as the current app's: a card with the name's first letter in the brand colour, the name and its
- * second line, a login's health line under them ([HealthLine]), "not on the server yet" while it waits, and the kind at
- * the right.
+ * An item in the list, as the current app's: a card with the item's tile ([ItemTile]), the name and its second line, a
+ * login's health line under them ([HealthLine]), "not on the server yet" while it waits, and a shared vault's name. The
+ * row names no kind: the tile shows it, and the item's own view says it in words.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ItemRow(item: ItemSummary, shared: UiText?, health: ItemHealthLine?, onClick: () -> Unit) {
     val (source, mark) = focusMark(item.name, CardDefaults.shape)
-    Card(onClick = guarded(onClick = onClick), modifier = Modifier.fillMaxWidth().then(mark), colors = andvariCardColors(), interactionSource = source) {
+    // In the wide window's list the row open beside it is selected: the same fill, with a gold edge, said as selected.
+    val selected = LocalRowSelected.current
+    Card(onClick = guarded(onClick = onClick), modifier = Modifier.fillMaxWidth().then(mark).selectedRow(selected), colors = andvariCardColors(), border = selectedRowBorder(selected), interactionSource = source) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text((item.name.firstOrNull() ?: '?').uppercase(), color = MaterialTheme.colorScheme.primary, fontFamily = FontFamily.Serif, modifier = Modifier.padding(end = 12.dp))
+            ItemTile(item, Modifier.padding(end = 12.dp))
             Column(Modifier.weight(1f)) {
                 Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 rowSecondLine(item)?.let { Say(it, Modifier.spokenAs(rowSecondLineSpoken(item)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -1062,7 +1116,49 @@ private fun ItemRow(item: ItemSummary, shared: UiText?, health: ItemHealthLine?,
                 if (it.isPlaceholder) Say(it, Modifier.widthIn(max = 140.dp).padding(end = 8.dp), MaterialTheme.typography.labelSmall)
                 else Text(it.shown(), Modifier.widthIn(max = 140.dp).padding(end = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Say(UiText.ph(kindWord(item.type)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/**
+ * An item's tile, drawn the same in every app: a rounded square lit from its upper left (a radial gradient inside a thin
+ * edge) that holds a login's first letter in the serif, or a card's or a note's symbol. The row reads the item's name,
+ * so the tile is hidden from screen readers.
+ */
+@Composable
+private fun ItemTile(item: ItemSummary, modifier: Modifier = Modifier) {
+    // The web vault's tile colours: glyph-hi to glyph-lo light the plate, edge-strong rims it, gold-bright draws the
+    // letter or the symbol. The theme in effect is dark when its background is.
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val hi = if (dark) Color(0xFF8A6D28) else Color(0xFFE9D9A6)
+    val lo = if (dark) Color(0xFF2A2110) else Color(0xFFD8BD7A)
+    val edge = if (dark) Color(0xFF4A3F28) else Color(0xFFC9BFA2)
+    val gold = if (dark) Color(0xFFE8C66A) else Color(0xFF7D5E14)
+    val tile = 38.dp
+    Box(
+        modifier.size(tile)
+            .drawBehind {
+                // As CSS "radial-gradient(circle at 30% 30%, hi, lo)": centred 30 % across and down, reaching the
+                // farthest corner.
+                val centre = Offset(size.width * 0.3f, size.height * 0.3f)
+                val reach = hypot(size.width - centre.x, size.height - centre.y)
+                drawRoundRect(Brush.radialGradient(listOf(hi, lo), center = centre, radius = reach), cornerRadius = CornerRadius(size.minDimension * 0.25f))
+            }
+            .border(1.dp, edge, RoundedCornerShape(tile * 0.25f))
+            .clearAndSetSemantics {},
+        contentAlignment = Alignment.Center,
+    ) {
+        when (item.type) {
+            "card" -> Icon(Icons.Default.CreditCard, null, Modifier.size(tile * 0.40f), tint = gold)
+            "note" -> Icon(Icons.Default.Description, null, Modifier.size(tile * 0.42f), tint = gold)
+            // A login: the name's first letter, or a middle dot for a name with no letter to show.
+            else -> Text(
+                item.name.trim().firstOrNull()?.uppercase() ?: Char(0xB7).toString(),
+                color = gold,
+                fontSize = with(LocalDensity.current) { (tile * 0.46f).toSp() },
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Serif,
+            )
         }
     }
 }
@@ -1073,7 +1169,7 @@ private fun ItemRow(item: ItemSummary, shared: UiText?, health: ItemHealthLine?,
  * earlier versions and move or copy, then Edit beside Delete, and Delete asks in a dialog.
  */
 @Composable
-private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentState, d: ItemDetail, editOffered: Boolean = true, onEdit: () -> Unit, onBack: () -> Unit) {
+private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentState, d: ItemDetail, editOffered: Boolean = true, backOffered: Boolean = true, onEdit: () -> Unit, onBack: () -> Unit) {
     // What was revealed lives only while this detail is on show.
     val shown = remember(c, d.itemId) { mutableStateMapOf<SecretField, String>() }
     var copyFailed by remember(c, d.itemId) { mutableStateOf(false) }
@@ -1081,10 +1177,13 @@ private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentSta
         copyFailed = !copyWithAutoClear(value, clipboardSeconds(model))
     }
 
-    val (backSource, backMark) = focusMark(UiText.ph(Placeholder.BACK).shown())
-    TextButton(onClick = guarded(onClick = onBack), modifier = backMark, interactionSource = backSource) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
-        Say(UiText.ph(Placeholder.BACK), Modifier.padding(start = 4.dp))
+    // Back is offered where the item stands in place of the list; beside the list (a wide window) it is not needed.
+    if (backOffered) {
+        val (backSource, backMark) = focusMark(UiText.ph(Placeholder.BACK).shown())
+        TextButton(onClick = guarded(onClick = onBack), modifier = backMark, interactionSource = backSource) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+            Say(UiText.ph(Placeholder.BACK), Modifier.padding(start = 4.dp))
+        }
     }
     Text(d.name, style = MaterialTheme.typography.headlineMedium)
     // The kind, or a card's own summary (its brand and last four), as the current app's line under the name.
@@ -1427,7 +1526,7 @@ internal fun OneTimeCodeRow(c: VaultContent, itemId: String, ask: AskAgainApi?, 
  * item that changed vaults meanwhile); a new item goes to the vault picked here, the personal vault first.
  */
 @Composable
-private fun ItemEditor(model: TrustModel, c: VaultContent, state: ContentState, e: Editing, d: ItemDetail?, onClose: () -> Unit) {
+private fun ItemEditor(model: TrustModel, c: VaultContent, state: ContentState, e: Editing, d: ItemDetail?, escapes: Int = 0, onClose: () -> Unit) {
     val scope = rememberWorkScope()
     val kind = e.kind
     val key = kind + ":" + (e.itemId ?: "")
@@ -1514,6 +1613,10 @@ private fun ItemEditor(model: TrustModel, c: VaultContent, state: ContentState, 
     // As the current app's: "cancel" asks before anything typed is dropped (the way out of the question, keep editing,
     // comes first), then the kind as a large heading and, for a new item with a choice to make, the vault under it.
     var discard by remember(key) { mutableStateOf(false) }
+    // Esc in a wide window's editor ([escapes], counted by the vault page) asks as Cancel does, and not while Cancel is
+    // not offered; an Esc pressed before this editor opened asks nothing.
+    val escapesBefore = remember(key) { escapes }
+    LaunchedEffect(escapes) { if (escapes > escapesBefore && !state.busy) discard = true }
     val (cancelSource, cancelMark) = focusMark(UiText.ph(Placeholder.EDITOR_CANCEL).shown())
     TextButton(onClick = { discard = true }, enabled = !state.busy, modifier = cancelMark, interactionSource = cancelSource) { Say(UiText.ph(Placeholder.EDITOR_CANCEL)) }
     if (discard) {

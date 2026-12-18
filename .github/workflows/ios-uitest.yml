@@ -224,10 +224,10 @@ jobs:
           # Unless a run names its tests, it runs the tests of the new screens: the classes in the files
           # Tests/N*Tests.swift, each named as its file. The T classes drive the old screens, whose client cannot
           # sign in to this server, so they stay in the tree and run only when a run names them.
-          # Each class runs in the part app-ios/uitest/parts.txt gives it; a class the file does not name runs in
-          # part 3, and one it gives part 0 runs in none of the three (the pictures job runs it, over the demo vault).
-          # The file's lines are read first: a line that is not a part and a class with a file of the new screens
-          # stops the job, as does a part that would run no class.
+          # Each class runs in the part app-ios/uitest/parts.txt gives it, and one it gives part 0 runs in none of
+          # the three (the pictures job runs it, over the demo vault). The file's lines are read first: a line that
+          # is not a part and a class with a file of the new screens stops the job, as do a class of the new screens
+          # the file does not name (so a new class never falls into a part unseen) and a part that would run no class.
           if [ "${#only[@]}" -eq 0 ]; then
             parts=app-ios/uitest/parts.txt
             named=" "
@@ -248,7 +248,7 @@ jobs:
               class="$(basename "$f" .swift)"
               case "$named" in
                 *" $class:"*) rest="${named#* $class:}"; part="${rest%% *}" ;;
-                *) part=3 ;;
+                *) echo "::error::$parts gives $class no part: each class of the new screens needs a line there"; exit 2 ;;
               esac
               if [ "$part" = "$UITEST_PART" ]; then
                 only+=("-only-testing:AndvariUITests/$class")

@@ -37,7 +37,7 @@ class ItemEditAndExportCountWordsTest {
         assertEquals("Edit login", itemEditorTitle("id", "login").shown())
         assertEquals("Edit note", itemEditorTitle("id", "note").shown())
         assertEquals("Edit card", itemEditorTitle("id", "card").shown())
-        assertTrue(src("VaultItemsScreens.kt").contains("Say(itemEditorTitle(itemId, kind)"), "the screen draws the title through the call")
+        assertTrue(src("VaultItemsScreens.kt").contains("PageTopBar(itemEditorTitle(editorOnShow.itemId, editorOnShow.kind))"), "the screen draws the title through the call, in the page bar")
         assertEquals(listOf("login", "card", "note"), EDITOR_KINDS)
     }
 

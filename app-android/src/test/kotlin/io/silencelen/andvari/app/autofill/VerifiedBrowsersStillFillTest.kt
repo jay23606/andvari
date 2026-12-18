@@ -78,7 +78,7 @@ class VerifiedBrowsersStillFillTest {
 
     @Test
     fun anApprovedBrowserFromTheStoreOrShippedWithThePhoneFillsAsToday() {
-        val v = vault()
+        var v = vault()
         for ((pkg, source) in listOf(FIREFOX to Source.PLAY_STORE, "com.sec.android.app.sbrowser" to Source.PREINSTALLED)) {
             rig.install(pkg, source, rig.cert("the real $pkg"))
             // Today's rule allows both installs. Should the seam's rule not allow one, it is held to the refusal.
@@ -88,7 +88,11 @@ class VerifiedBrowsersStillFillTest {
             val direct = BrowserTrustSeam.directResponse(ctx, v.content, rig.pageLoginForm(pkg, "bank.example"))
             val afterUnlock = BrowserTrustSeam.unlockResult(ctx, v.content, rig.pageLoginForm(pkg, "bank.example"))
             if (allowed) {
+                // Each pick is covered by a fill unlock for this page, as after the autofill unlock: its one fill.
+                val page = rig.pageLoginForm(pkg, "bank.example")
+                v = rig.fillUnlock(v, page)
                 assertFillsTheBankOnly("$pkg as $source, direct", rig.fillsOnPick(direct))
+                v = rig.fillUnlock(v, page)
                 assertFillsTheBankOnly("$pkg as $source, after unlock", rig.fillsOnPick(afterUnlock))
             } else {
                 rig.assertAppStyle("$pkg as $source, direct", direct)

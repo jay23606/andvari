@@ -93,8 +93,6 @@ class GenerateOfferAndOpenEditorsTest {
     private val add = UiText.ph(Placeholder.ITEM_ADD).shown()
     private val save = UiText.ph(Placeholder.ITEM_SAVE).shown()
     private val username = UiText.ph(Placeholder.ITEM_USERNAME).shown()
-    private val back = UiText.ph(Placeholder.ITEM_BACK).shown().trim()
-    private val cancel = UiText.ph(Placeholder.ITEM_CANCEL).shown()
     private val discard = UiText.ph(Placeholder.ITEM_DISCARD).shown()
     private val delete = UiText.ph(Placeholder.ITEM_DELETE).shown()
     private val restore = UiText.ph(Placeholder.TRASH_RESTORE).shown()
@@ -691,7 +689,7 @@ class GenerateOfferAndOpenEditorsTest {
         // Y's editor closed by its own Save; X's editor then opens as any edit does.
         assertTrue(o.press(save), "Y's Save takes the press")
         assertFalse(save in o.lines(), "control: Y's editor closed: ${o.lines()}")
-        assertTrue(o.press(back), "Y's detail goes back to the list: ${o.lines()}")
+        assertTrue(o.pressDescribed(UiText.ph(Placeholder.BACK_TO_VAULT).shown()), "Y's detail goes back to the list: ${o.lines()}")
         o.editorOf(X)
         assertFalse(failure in o.lines(), "X's editor says no failure of an offer it never held: ${o.lines()}")
         assertFalse(o.keeps(made), "X's editor holds no new password that was never saved")
@@ -748,7 +746,7 @@ class GenerateOfferAndOpenEditorsTest {
         val draft = assertNotNull(o.draft(), "control: the open editor's draft is kept beside it")
         assertTrue("bo-typed" in heldIn(draft), "control: the draft holds the typing: ${heldIn(draft)}")
         // Discard: the typing goes with it.
-        assertTrue(o.press(cancel), "Cancel takes the press")
+        assertTrue(o.pressDescribed(UiText.ph(Placeholder.BACK_TO_VAULT).shown()), "the page bar's back arrow (Cancel) takes the press")
         assertTrue(o.press(discard), "Discard takes the press: ${o.lines()}")
         assertFalse(save in o.lines(), "control: the editor closed: ${o.lines()}")
         assertEquals(emptyList(), heldIn(draft), "the closed editor's draft is emptied")
@@ -812,7 +810,7 @@ class GenerateOfferAndOpenEditorsTest {
         // Discard is asked in a dialog, a window of the activity's own: its library words fall back as the screen's do.
         val o = Open(WordsActivity::class.java)
         o.filesThroughHealth { addFile() }
-        assertTrue(o.press(cancel), "Cancel takes the press")
+        assertTrue(o.pressDescribed(UiText.ph(Placeholder.BACK_TO_VAULT).shown()), "the page bar's back arrow (Cancel) takes the press")
         assertTrue(o.press(discard), "Discard takes the press: ${o.lines()}")
         assertFalse(save in o.lines(), "control: the editor closed: ${o.lines()}")
         assertEquals(listOf("open", "close"), o.watch.fileDrafts, "the draft of the files opened once and was given up as the editor closed")
@@ -987,7 +985,7 @@ class GenerateOfferAndOpenEditorsTest {
         assertTrue(opened.none { it == X_PW || it == X_NOTES }, "an edit's draft holds no stored secret: $opened")
         assertTrue(o.press(save), "X's Save takes the press")
         assertFalse(save in o.lines(), "control: X's editor closed: ${o.lines()}")
-        assertTrue(o.press(back), "X's detail goes back to the list: ${o.lines()}")
+        assertTrue(o.pressDescribed(UiText.ph(Placeholder.BACK_TO_VAULT).shown()), "X's detail goes back to the list: ${o.lines()}")
         o.offerForXFails()
         assertTrue(save in o.lines(), "control: X's editor is open: ${o.lines()}")
         val failed = heldIn(assertNotNull(o.draft(), "control: the failed offer's editor has a draft"))

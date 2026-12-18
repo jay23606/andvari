@@ -95,12 +95,14 @@ class RowsAskAndvariAgainAfterLockTest {
     fun todayEveryCaseHasRowsThatFillOnAPick() {
         // Control of the rig: each case's rows fill what the vault holds, today by values in the rows and after the
         // change through the gate (read while the vault is open).
+        // Each pick is covered by a fill unlock for its form, as after the autofill unlock: its one fill.
         for ((case, form, expected) in cases()) {
-            val filled = rig.fillsOnPick(answer(form))
+            val filled = rig.datasets(answer(form)).flatMap { row -> vault = rig.fillUnlock(vault, form); rig.fillsOnPick(row) }
             for (e in expected) assertTrue(e in filled, "$case: '$e' does not fill: $filled")
         }
         // The unlock's result for the verified browser fills the same way.
         for ((case, form, expected) in browserCases()) {
+            vault = rig.fillUnlock(vault, form)
             val filled = rig.fillsOnPick(BrowserTrustSeam.unlockResult(ctx, vault.content, form))
             for (e in expected) assertTrue(e in filled, "$case, after unlock: '$e' does not fill: $filled")
         }
@@ -134,6 +136,8 @@ class RowsAskAndvariAgainAfterLockTest {
         val gates = gatesOf(case, answer(form))
         assertEquals(2, gates.size, "$case: one row per login")
         val handed = gates.map { gate ->
+            // Each pick is covered by a fill unlock for this form, as after the autofill unlock: its one fill.
+            vault = rig.fillUnlock(vault, form)
             val a = BrowserTrustSeam.runGate(gate)
             assertFalse(a.stillShowing, "$case: the gate shows a window")
             assertEquals(Activity.RESULT_OK, a.resultCode, "$case: the gate refused while the vault is open")

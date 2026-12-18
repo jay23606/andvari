@@ -19,14 +19,12 @@ class PasswordPromptsNameTest {
             .first { it.isFile }.readText()
 
     @Test
-    fun theLineNamesTheAccountTheInstanceAndItsOrigin() {
+    fun theLinesNameTheAccountAndTheServersFullAddress() {
         val s = FakeScenes.desktopAt(FakeScene.DEVICES).snapshot
         val email = assertNotNull(s.account?.email)
         val label = assertNotNull(s.instance?.label)
-        val line = assertNotNull(masterPasswordFor(s)).shown()
-        assertTrue(email in line, line)
-        assertTrue(label.name in line, line)
-        assertTrue(label.origin in line, line)
+        val lines = assertNotNull(namingLines(s.account?.email, s.instance?.label))
+        assertEquals(listOf(email, label.origin), listOf(lines.account, lines.origin))
     }
 
     @Test
@@ -36,7 +34,7 @@ class PasswordPromptsNameTest {
         // Change master password names itself in its own line (with the two new-password fields below it).
         val bare = Regex("""SecretField\(UiText\.ph\(Placeholder\.PASSWORD_FIELD\)""")
         assertEquals(1, bare.findAll(settings).count(), "only Change master password's own, which names the account above it")
-        assertTrue(settings.substringAfter("fun ChangePasswordSection(").substringBefore("SecretField(").contains("CopyKey.MASTER_PASSWORD_FOR"))
+        assertTrue(settings.substringAfter("fun ChangePasswordSection(").substringBefore("SecretField(").contains("namingLines(account.email, s.instance?.label)?.let { TwoQuietLines(it) }"))
         assertFalse(bare.containsMatchIn(people))
         // Two-step (turning it on; turning it off or a new key), a new kit after a move, deletion, devices, a device
         // link's approval, recovery, operator recovery.

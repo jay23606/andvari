@@ -127,9 +127,10 @@ class WrongPasswordLineDescribesTheFieldTest {
         val api = FakeScenes.desktopAt(FakeScene.LOCKED)
         val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }).also { it.onSnapshot(api.snapshot) }
         assertEquals(AppPhase.LOCKED, api.snapshot.phase)
+        val named = lockNaming(assertNotNull(api.snapshot.locked)).described
         val w = Window(m)
         try {
-            assertNull(w.field().config.getOrNull(SemanticsProperties.ContentDescription), "no description before any answer")
+            assertEquals(listOf(named), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "before any answer, the two lines alone")
             w.focusField()
             assertTrue(w.fieldFocused(), "the person is in the password field")
             w.type("pw-bad")
@@ -141,19 +142,19 @@ class WrongPasswordLineDescribesTheFieldTest {
             val line = assertNotNull(saidDrawn(m, api.snapshot), "the wrong password's line stands").text.shown()
             assertEquals(UiText.ph(Placeholder.UNLOCK_WRONG_PASSWORD).shown(), line)
             assertEquals(1, w.drawing(line).size, "the line is drawn")
-            assertEquals(listOf(line), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the field's description is the line")
+            assertEquals(listOf(line, named), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the field's description is the line, then the two lines")
             assertEquals(1, w.log.count { it == line }, "the line took the focus once when it came: ${w.log}")
             // Back in the field, a key typed there keeps the line, the description and the focus in the field.
             w.focusField()
             w.type("p")
             assertEquals(1, w.drawing(line).size, "the line still stands after a key")
-            assertEquals(listOf(line), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "still described after a key")
+            assertEquals(listOf(line, named), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "still described after a key")
             assertTrue(w.fieldFocused(), "the focus stays in the field after a key")
             assertEquals(1, w.log.count { it == line }, "the line did not take the focus again: ${w.log}")
             // The line goes, and the description with it.
             w.press(UiText.ph(Placeholder.DISMISS).shown())
             assertEquals(0, w.drawing(line).size, "the line is gone")
-            assertNull(w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the description goes with the line")
+            assertEquals(listOf(named), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the line's part of the description goes with the line")
         } finally {
             w.close()
         }

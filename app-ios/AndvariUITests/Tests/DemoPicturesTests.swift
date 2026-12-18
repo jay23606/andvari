@@ -1001,7 +1001,7 @@ final class DemoPicturesTests: UITestCase {
             self.openNewSettingsPage()
             return self.newSettingsBack
         } check: { done, _ in
-            XCTAssertFalse(self.newVaultSearchField.exists, "the vault list under the sheet of Settings is in the accessibility tree")
+            self.listUnderTheSheetIsOutOfReach("the sheet of Settings")
             XCTAssertTrue(done.isHittable, "the Done of the sheet of Settings cannot be tapped")
         }
     }
@@ -1015,7 +1015,7 @@ final class DemoPicturesTests: UITestCase {
             guard let root = self.openNewItemEditor(itemId: itemId) else { return nil }
             return self.element(root + ".back")
         } check: { cancel, _ in
-            XCTAssertFalse(self.element("vault.item.back").exists, "the item's page under the editor's sheet is in the accessibility tree")
+            self.itemPageUnderTheSheetIsOutOfReach()
             XCTAssertTrue(cancel.isHittable, "the Cancel of the editor's sheet cannot be tapped")
         }
     }
@@ -1027,8 +1027,58 @@ final class DemoPicturesTests: UITestCase {
             guard let root = self.openNewLoginForm() else { return nil }
             return self.element(root + ".back")
         } check: { cancel, _ in
-            XCTAssertFalse(self.newVaultSearchField.exists, "the vault list under the new login's sheet is in the accessibility tree")
+            self.listUnderTheSheetIsOutOfReach("the new login's sheet")
             XCTAssertTrue(cancel.isHittable, "the Cancel of the new login's sheet cannot be tapped")
+        }
+    }
+
+    /// The rows of the vault list's bar, by their ids, each of which the frozen list under a sheet keeps out of reach:
+    /// its search, its New, its Settings press and its Lock press.
+    private static let vaultListRows = ["vault.search", "vault.new", "vault.settings", "vault.lock"]
+    /// The presses of a page's bar that the accessibility tree still lists under a sheet, though the frozen page hides
+    /// them as it hides the rest: New of the vault list, which is drawn as the system's menu, and the way back of an
+    /// item's page. Each is held to be out of reach of a tap and, where it is listed, disabled; every other row of a
+    /// page under a sheet is held to be out of the tree.
+    private static let barPressesListedUnderASheet = ["vault.new", "vault.item.back"]
+
+    /// The vault list under the sheet of [what] is frozen: none of its rows is in reach of a tap, and none is in the
+    /// accessibility tree but New, which is disabled where it is listed, and the search field the system draws in the
+    /// list's bar. That field, found by its type, stays drawn under the sheet on purpose and holds nothing there, so it
+    /// is held to be out of reach of a tap only. No item of the list is in the tree. Where the field or New is listed,
+    /// the tree is kept once, before any check, so that their types and flags can be read.
+    private func listUnderTheSheetIsOutOfReach(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = newVaultSearchField
+        if field.exists || element("vault.new").exists {
+            dumpTree(app, as: "demo-listed-under-" + String(what.map { $0.isLetter || $0.isNumber ? $0 : "-" }))
+        }
+        XCTAssertFalse(field.exists && field.isHittable, "the vault list's search field, found by its type, is in reach of a tap under \(what); on show: \(newScreenOnShow())", file: file, line: line)
+        rowsUnderTheSheetAreOutOfReach(Self.vaultListRows, of: "the vault list", under: what, file: file, line: line)
+        XCTAssertFalse(newVaultItem.exists, "an item of the vault list is in the accessibility tree under \(what); on show: \(newScreenOnShow())", file: file, line: line)
+    }
+
+    /// The item's page under the editor's sheet is frozen: its way back, which the accessibility tree still lists
+    /// under a sheet, is out of reach of a tap and disabled where it is listed. Where it is listed, the tree is kept
+    /// once, before the check, so that its type and flags can be read.
+    private func itemPageUnderTheSheetIsOutOfReach(file: StaticString = #filePath, line: UInt = #line) {
+        if newItemBack.exists {
+            dumpTree(app, as: "demo-listed-under-the-editor")
+        }
+        rowsUnderTheSheetAreOutOfReach(["vault.item.back"], of: "the item's page", under: "the editor's sheet", file: file, line: line)
+    }
+
+    /// The rows [ids] of [page] under the sheet of [what]: none is in reach of a tap, and none is in the accessibility
+    /// tree but a press of [barPressesListedUnderASheet], which is disabled where it is listed.
+    private func rowsUnderTheSheetAreOutOfReach(_ ids: [String], of page: String, under what: String, file: StaticString = #filePath, line: UInt = #line) {
+        for id in ids {
+            let row = element(id)
+            if Self.barPressesListedUnderASheet.contains(id) {
+                if let listed = try? row.snapshot(), listed.isEnabled {
+                    XCTFail("\(id) of \(page) is in the accessibility tree under \(what), and enabled; on show: \(newScreenOnShow())", file: file, line: line)
+                }
+            } else {
+                XCTAssertFalse(row.exists, "\(id) of \(page) is in the accessibility tree under \(what); on show: \(newScreenOnShow())", file: file, line: line)
+            }
+            XCTAssertFalse(row.exists && row.isHittable, "\(id) of \(page) can be tapped under \(what); on show: \(newScreenOnShow())", file: file, line: line)
         }
     }
 
@@ -1083,12 +1133,21 @@ final class DemoPicturesTests: UITestCase {
     private static let demoSyncHeldArgument = "-AndvariDemoSyncHeld"
     private static let syncMarkId = "vault.syncing"
 
-    /// The demo's vault list pulled down from near the top of its rows, as a person pulls it to sync.
+    /// The demo's vault list pulled down from near the top of its rows, as a person pulls it to sync: slowly, and
+    /// held at its end before the finger lifts, as a quick drag let go at once may end before the list's refresh
+    /// starts. A pull whose spinner does not run on the list within 10 s fails the test with the tree, naming the
+    /// list's frame and what is on show, so that a pull the gesture missed is told from one the list did not take.
     private func pullTheDemoListDown() {
         let list = app.scrollViews.firstMatch
         let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
         let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
-        from.press(forDuration: 0.1, thenDragTo: to)
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 1.0)
+        let spinner = list.activityIndicators.firstMatch
+        if !waitUntil(10, { spinner.exists }) {
+            dumpTree(app, as: "demo-pull-no-spinner")
+            let frame = (try? list.snapshot()).map { "at \($0.frame)" } ?? "with no frame to read"
+            XCTFail("no spinner of the pull ran on the vault list within 10 s of a slow pull held at its end; the list's scroll view stands \(frame); on show: \(newScreenOnShow())")
+        }
     }
 
     /// Settings' Appearance: its segmented choice's id, and its three choices' own rows (Auto, Light, Dark).

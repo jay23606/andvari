@@ -196,12 +196,16 @@ internal object BrowserTrustSeam {
         @Suppress("UNCHECKED_CAST")
         val cls = Class.forName(checkNotNull(gate.component).className) as Class<Activity>
         val controller = Robolectric.buildActivity(cls, Intent(gate)).create()
-        if (!controller.get().isFinishing) controller.start().resume()
+        val started = !controller.get().isFinishing
+        if (started) controller.start().resume()
         shadowOf(Looper.getMainLooper()).idle()
         val activity = controller.get()
         val sa = shadowOf(activity)
         val result = authResultOf(sa.resultIntent)
-        return GateAnswer(sa.resultCode, result as? Dataset, result as? FillResponse, !activity.isFinishing)
+        val answer = GateAnswer(sa.resultCode, result as? Dataset, result as? FillResponse, !activity.isFinishing)
+        // Read, the gate is ended: one left started (waiting on its ask) would stay into later tests.
+        runCatching { if (!activity.isDestroyed) (if (started) controller.pause().stop() else controller).destroy() }
+        return answer
     }
 
     private fun authResultOf(intent: Intent?): Parcelable? {

@@ -170,7 +170,7 @@ class EngineKitShownRecordTest {
             register(a)
             assertEquals(RecoveryChangeResult.DONE, a.recovery.makeKit(strong))
             a.lock()
-            assertEquals(VaultUnlockResult.DONE, (a as UnlockForFilling).unlockForFilling(a.snapshot.locked!!, strong))
+            assertEquals(VaultUnlockResult.DONE, (a as UnlockForFilling).unlockForFilling(a.snapshot.locked!!, strong, null))
             assertTrue(a.snapshot.account!!.kitDueAtOpening, end)
             assertTrue(a.openedWithoutKit, end)
             when (end) {

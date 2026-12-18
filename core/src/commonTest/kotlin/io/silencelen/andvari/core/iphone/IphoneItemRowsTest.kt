@@ -128,9 +128,10 @@ class IphoneItemRowsTest {
         assertEquals(b.login, b.m.itemOnShow.value?.itemId, "the model holds the item")
         assertEquals(
             listOf(
-                IphoneItemRows.BACK, IphoneItemRows.NAME, IphoneItemRows.KIND, IphoneItemRows.HEALTH_STRENGTH, IphoneItemRows.HEALTH_USED,
+                IphoneItemRows.BACK, IphoneItemRows.NAME, IphoneItemRows.KIND,
                 IphoneItemRows.USERNAME, IphoneItemRows.USERNAME + ".value", IphoneItemRows.USERNAME + ".copy." + b.login, IphoneItemRows.ADDRESS + ".0", IphoneItemRows.ADDRESS + ".0.value",
-                IphoneItemRows.ADDRESS + ".0.open." + b.login, IphoneItemRows.ADDRESS + ".0.copy." + b.login, IphoneItemRows.HISTORY_OPEN + "." + b.login,
+                IphoneItemRows.ADDRESS + ".0.open." + b.login, IphoneItemRows.ADDRESS + ".0.copy." + b.login,
+                IphoneItemRows.STATUS_GAP, IphoneItemRows.HEALTH_STRENGTH, IphoneItemRows.HEALTH_USED, IphoneItemRows.STATUS_END, IphoneItemRows.HISTORY_OPEN + "." + b.login,
                 IphoneItemEditRows.ROOT + "." + b.login, IphoneItemRows.DELETE + "." + b.login, IphoneItemRows.MOVE + "." + b.login, IphoneVaultRows.LOCK,
             ),
             pageIds(b, l),

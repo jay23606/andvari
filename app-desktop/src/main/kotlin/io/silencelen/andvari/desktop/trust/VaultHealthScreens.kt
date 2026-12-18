@@ -106,7 +106,7 @@ internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState
                 p.strength,
                 // [reused] counts the OTHER logins with this exact password.
                 reusedLine(p.reused).shown().takeIf { p.reused > 0 },
-                p.breaches?.takeIf { it > 0 }?.let { UiText.ph(Placeholder.HEALTH_BREACHED, it.toString()).shown() },
+                p.breaches?.takeIf { it > 0 }?.let { breachedLine(it).shown() },
             )
             Text(marks.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall)
         }

@@ -92,13 +92,12 @@ class OperatorCardTest {
     }
 
     @Test
-    fun thePasswordLineNamesTheAccountTheServerAndItsAddressAndHandoverStaysWithTheTool() {
+    fun thePasswordLinesNameTheAccountAndTheServersAddressAndHandoverStaysWithTheTool() {
         val (api, _) = console()
-        val line = assertNotNull(masterPasswordFor(api.snapshot)).shown()
+        val lines = assertNotNull(namingLines(api.snapshot.account?.email, api.snapshot.instance?.label))
         val instance = assertNotNull(api.snapshot.instance).label
-        assertTrue(line.contains(assertNotNull(api.snapshot.account).email))
-        assertTrue(line.contains(instance.name))
-        assertTrue(line.contains(instance.origin))
+        assertEquals(assertNotNull(api.snapshot.account).email, lines.account)
+        assertEquals(instance.origin, lines.origin)
         val section = File("src/main/kotlin/io/silencelen/andvari/desktop/trust/OperatorScreens.kt").readText()
             .substringAfter("private fun CardSection(").substringBefore("\n}\n")
         // The card's actions take the password in their own step, whose field is the named one.

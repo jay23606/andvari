@@ -178,11 +178,12 @@ class IphoneHealthTabsTest {
         val TILES = (0 until 7).map { "vault.health.tile.$it" }
 
         /**
-         * Each part's rows on the bed's view, with no title of its own: Passwords' login and its line; Duplicates' group,
-         * each copy with Keep this one, then Merge and Not duplicates; Last checked's line and switch (no login listed).
+         * Each part's rows on the bed's view, with no title of its own: Passwords' login, one row with its line inside it;
+         * Duplicates' group, each copy with Keep this one, then Merge and Not duplicates; Last checked's line and switch
+         * (no login listed).
          */
         val PARTS = mapOf(
-            PASSWORDS to listOf("vault.health.password.p1", "vault.health.password.p1.line"),
+            PASSWORDS to listOf("vault.health.password.p1"),
             DUPLICATES to listOf(
                 "vault.health.duplicate.s1",
                 "vault.health.duplicate.s1.member.d1", "vault.health.duplicate.s1.member.d1.keep",

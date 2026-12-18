@@ -9,6 +9,7 @@ import io.silencelen.andvari.core.app.AskNotice
 import io.silencelen.andvari.core.app.AskState
 import io.silencelen.andvari.core.app.BiometricAnswer
 import io.silencelen.andvari.core.app.FillCredential
+import io.silencelen.andvari.core.app.FillRequester
 import io.silencelen.andvari.core.app.OneTimeCodeAnswer
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.SecretUse
@@ -411,27 +412,41 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
 
     // ---- the phone's fill: one pick ----
 
-    /** A fill unlock opened the vault: it is the yes for the one fill it was started for (asked only where fills are). */
-    fun fillUnlocked() {
-        oneFillAt = if (asksFills()) monotonicMs() else null
+    /**
+     * A fill unlock opened the vault: it is the yes for the one fill it was started for (asked only where fills are),
+     * bound to [requester]: only a pick by the same requester takes it. An unlock that names none binds null, which only
+     * the two-argument [fillOnePick] takes.
+     */
+    fun fillUnlocked(requester: FillRequester?) {
+        // A requester whose package is blank (a structure that named no app) binds nothing: no pick takes its one fill.
+        val binds = requester == null || requester.appPackage.isNotBlank()
+        oneFillAt = if (asksFills() && binds) monotonicMs() else null
+        oneFillFor = if (binds) requester else null
     }
 
-    /** The one fill a fill unlock was started for, taken now: true once, within [GRACE_MS] of that unlock. */
-    private fun takeOneFill(): Boolean {
+    /** Who the one fill of [oneFillAt] is for: the requester its fill unlock named, or null. Memory only. */
+    private var oneFillFor: FillRequester? = null
+
+    /**
+     * The one fill a fill unlock was started for, taken now by a pick for [requester]: true once, within [GRACE_MS] of that
+     * unlock, and only for the requester it is bound to. A pick for another requester neither takes nor voids it.
+     */
+    private fun takeOneFill(requester: FillRequester?): Boolean {
         val at = oneFillAt ?: return false
+        if (requester != oneFillFor) return false
+        if (requester != null && requester.appPackage.isBlank()) return false
         oneFillAt = null
+        oneFillFor = null
         val now = monotonicMs()
         return now >= at && now - at < GRACE_MS
     }
 
     /**
-     * One pick of the login [itemId] for a fill, as the phone's value gate makes it: [onResult] hears its values once, at
-     * once inside the grace, for the one fill a fill unlock was started for, or where fills are not asked; otherwise after
-     * the FILL ask's yes; null when the ask ends with no yes or the login is gone. The values are read only then.
+     * One pick for a fill by [requester]: [onResult] hears [read] once, at once when the one fill bound to that requester
+     * covers it, otherwise as [gated] hands it for the FILL ask. [read] runs only then.
      */
-    fun fillOnePick(itemId: String, onResult: (FillCredential?) -> Unit) {
-        val read: () -> FillCredential? = { reader()?.fillCredential(itemId, recorded = true) }
-        if (vaultOpen() && takeOneFill()) {
+    private fun <T> onePick(itemId: String, requester: FillRequester?, read: () -> T?, onResult: (T?) -> Unit) {
+        if (vaultOpen() && takeOneFill(requester)) {
             return onResult(
                 try {
                     read()
@@ -442,6 +457,28 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
         }
         gated(itemId, SecretUse.FILL, read, onResult)
     }
+
+    /**
+     * One pick of the login [itemId] for a fill by [requester], as the phone's value gate makes it: [onResult] hears its
+     * values once, at once for the one fill a fill unlock bound to that requester, inside the grace, or where fills are
+     * not asked; otherwise after the FILL ask's yes; null when the ask ends with no yes or the login is gone. The values
+     * are read only then. A pick for another requester asks, and leaves the one fill in place.
+     */
+    fun fillOnePick(itemId: String, requester: FillRequester?, onResult: (FillCredential?) -> Unit) =
+        onePick(itemId, requester, { reader()?.fillCredential(itemId, recorded = true) }, onResult)
+
+    /**
+     * [fillOnePick] for the card [itemId]: the whole card, once, on the same terms. The one fill is taken by the first
+     * pick by its requester, a login's or a card's.
+     */
+    fun fillOneCardPick(itemId: String, requester: FillRequester?, onResult: (io.silencelen.andvari.core.client.CardData?) -> Unit) =
+        onePick(itemId, requester, { reader()?.fillCard(itemId, recorded = true) }, onResult)
+
+    /**
+     * The pick of a fill unlock that named no requester: [fillOnePick] with requester null. Null binds only null, so the
+     * one fill of an unlock that named a requester does not cover it.
+     */
+    fun fillOnePick(itemId: String, onResult: (FillCredential?) -> Unit) = fillOnePick(itemId, null, onResult)
 
     /**
      * A kit held at its reveal shown again in the same session ([EngineKit.askBeforeShowingHeldReveal]): true when it may
@@ -608,6 +645,7 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
         session++
         yesAt = null
         oneFillAt = null
+        oneFillFor = null
         checking = null
         issued = null
         val w = waiting ?: return

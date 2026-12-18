@@ -387,7 +387,7 @@ class PlaintextRoadsTest {
         val (w, s) = world(AppPlatform.ANDROID)
         w.app.lock()
         val fill = assertNotNull(w.app as? UnlockForFilling, "the rig: the engine has the fill unlock")
-        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(assertNotNull(w.app.snapshot.locked), RestoredStopRig.STRONG), "the rig: the fill unlock")
+        assertEquals(VaultUnlockResult.DONE, fill.unlockForFilling(assertNotNull(w.app.snapshot.locked), RestoredStopRig.STRONG, null), "the rig: the fill unlock")
         // The fill it was started for: released once, with no second ask.
         val first = ArrayList<FillCredential?>()
         AskTestSeam.pickToFill(w.app, s.loginId) { first += it }

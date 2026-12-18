@@ -444,7 +444,7 @@ class UnseenOpeningOnThePhoneModelTest {
      * what that opening's content holds of the cut (the window shows none of it).
      */
     private suspend fun Phone.fillUnlockAndFill(): List<String> {
-        assertEquals(VaultUnlockResult.DONE, overlayUnlock(api, assertNotNull(api.snapshot.locked), strong))
+        assertEquals(VaultUnlockResult.DONE, overlayUnlock(api, assertNotNull(api.snapshot.locked), strong, null))
         model.onSnapshot(api.snapshot)
         val c = assertNotNull(model.content.value, "bed: the window's opening is open")
         // The window waits for the opening's first sync, bounded; it refreshes nothing itself.
@@ -567,7 +567,7 @@ class UnseenOpeningOnThePhoneModelTest {
 
     /** The autofill window's quick unlock ([overlayQuickUnlock]) and a fill, as [fillUnlockAndFill] makes them. */
     private suspend fun Phone.quickFill(): List<String> {
-        assertEquals(QuickUnlockResult.DONE, overlayQuickUnlock(api, assertNotNull(api.snapshot.locked)))
+        assertEquals(QuickUnlockResult.DONE, overlayQuickUnlock(api, assertNotNull(api.snapshot.locked), null))
         model.onSnapshot(api.snapshot)
         val c = assertNotNull(model.content.value, "bed: the window's opening is open")
         io.silencelen.andvari.app.autofill.ContentFillSession.ready(c)
@@ -648,7 +648,7 @@ class UnseenOpeningOnThePhoneModelTest {
                 return api.quickUnlock(screen)
             }
         }
-        assertEquals(QuickUnlockResult.DONE, overlayQuickUnlock(plain, assertNotNull(api.snapshot.locked)))
+        assertEquals(QuickUnlockResult.DONE, overlayQuickUnlock(plain, assertNotNull(api.snapshot.locked), null))
         assertEquals(1, asked[0], "the app's quick unlock, once")
         model.onSnapshot(api.snapshot)
         assertEquals(listOf("import 200/201"), linesOf(model.content.value), "its opening took the line")

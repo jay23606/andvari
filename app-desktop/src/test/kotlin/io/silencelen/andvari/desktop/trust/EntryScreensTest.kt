@@ -329,8 +329,8 @@ class EntryScreensTest {
     fun theLockScreenNamesTheAccountAndAWrongPasswordIsSaidInPlace() {
         val (api, m) = at(FakeScene.LOCKED)
         val locked = assertNotNull(api.snapshot.locked)
-        val title = lockTitle(locked).shown()
-        assertTrue(title.contains(locked.prompt.instance.origin), "the origin is named (§4.4): $title")
+        val lines = lockNaming(locked)
+        assertEquals(locked.prompt.instance.origin, lines.origin, "the full origin is named (section 4.4)")
         m.run({ unlock(locked, "wrong") })
         assertEquals(AppPhase.LOCKED, api.snapshot.phase)
         assertNotNull(m.saidOn(api.snapshot))
@@ -339,12 +339,12 @@ class EntryScreensTest {
     }
 
     @Test
-    fun theSignInTitleNamesTheTypedAccountAndTheInstance() {
+    fun theSignInNamesTheServersFullAddressAloneBeforeAndAfterAnAddressIsTyped() {
         val (api, _) = at(FakeScene.SIGN_IN)
         val screen = assertIs<EntryScreen.SignIn>(api.snapshot.entry)
-        assertNull(signInTitle(screen, "  "), "before an address is typed the server's name and origin name it")
-        val named = assertNotNull(signInTitle(screen, "bo@example.com")).shown()
-        assertTrue(named.contains("bo@example.com") && named.contains(screen.prompt.instance.origin), named)
+        assertNull(signInNaming(screen, "  ").account, "before an address is typed the server's address names it")
+        val named = signInNaming(screen, "bo@example.com")
+        assertEquals(listOf(null, screen.prompt.instance.origin), listOf(named.account, named.origin), "after one is typed the server's address still stands alone; the email is its own field")
     }
 
     /** The gate's cautions are the old desktop's (§12.3 "the existing cautions"), with audit H68's loopback split. */

@@ -2,11 +2,14 @@ import LocalAuthentication
 import XCTest
 
 /// Pictures of the new screens around Settings, so their look can be judged: the first screen signed out, Settings from
-/// top to bottom, the seeded login's editor with its Generate press, and the lock screen with quick unlock on, by Face ID
-/// and by Touch ID, each in dark and light, at the default text size and at the largest accessibility size; and
-/// Settings' first section at the largest size in dark, named by the screen's width. A picture is kept as every step's
-/// own, and the test log names each one on a line of its own. Each test starts the app itself in each look, so any one
-/// of them runs alone, and the test log ends each test with how many starts it made.
+/// top to bottom, the seeded login's editor with its Generate press, the lock screen with quick unlock on, by Face ID
+/// and by Touch ID, a login's editor inside Settings' sheet and its question before leaving, and a login's page right
+/// after Password health's offer saved a new password to it, each in dark and light, at the default text size and at
+/// the largest accessibility size; and Settings' first section at the largest size in dark, named by the screen's
+/// width. The editor inside Settings' sheet and the offer's page are of logins the tests add for themselves, so no
+/// seeded login is checked or changed. A picture is kept as every step's own, and the test log names each one on a
+/// line of its own. Each test starts the app itself in each look, so any one of them runs alone, and the test log ends
+/// each test with how many starts it made.
 final class N2PicturesTests: UITestCase {
     /// A look a picture is taken in: the end of the picture's name, and what the app is started with for it.
     private struct Look {
@@ -41,6 +44,18 @@ final class N2PicturesTests: UITestCase {
     ]
     /// At most this many screenfuls of one screen are pictured.
     private static let screenfulLimit = 40
+    /// Password health's offer for a login whose check was answered as one that did not work: its press that opens the
+    /// login's page, and its press that saves a new password to the login. Each id ends with the login's id.
+    private static let offerOpenPrefix = "vault.health.offer.bad.open."
+    private static let offerNewPrefix = "vault.health.offer.bad.new."
+    /// The login's page after the offer saved a new password to it: the line of the step that follows, and that line's
+    /// Close, whose id ends with the login's id.
+    private static let offerStepId = "vault.item.offerStep"
+    private static let offerStepClosePrefix = "vault.item.offerStep.close."
+    /// The username and the short password of every login these tests add, and what is typed after an editor's name.
+    private static let ownUser = "n2-pictures"
+    private static let ownPassword = "pw-n2p1"
+    private static let typedName = " n2 draft"
 
     /// How many times this test started the app, the drivers' own starts it could tell included.
     private var launches = 0
@@ -48,6 +63,9 @@ final class N2PicturesTests: UITestCase {
     private var lookArguments: [String] = []
     /// Whether this test turned quick unlock on and has not turned it off again.
     private var quickUnlockLeftOn = false
+    /// The id of the login this test added for Password health's offer, once added: each look after the first checks
+    /// that login again, so a test adds one login however many looks it takes.
+    private var ownLoginId: String?
 
     override func tearDown() {
         print("N2 pictures: launches \(launches) in \(name)")
@@ -143,6 +161,61 @@ final class N2PicturesTests: UITestCase {
         XCTAssertTrue(notWhole.isEmpty, "Settings' first section does not fit the screen at this size; not wholly on show: \(notWhole.joined(separator: ", "))")
     }
 
+    /// A login's editor inside Settings' sheet, over Settings, then its question before leaving, asked by its Cancel
+    /// with a name typed, in each look. The login is one the test adds: Password health's offer for it opens its page
+    /// inside the sheet, and the page's Edit opens the editor in the page's place. The question's yes leaves the editor
+    /// with nothing saved, and the login's page comes back.
+    func test07_EditorInSettingsSheetWithItsLeaveQuestion() {
+        for look in Self.looks {
+            startAtVault(look)
+            guard let itemId = offerForOwnLogin("edit", look) else { return }
+            pressNew(element(Self.offerOpenPrefix + itemId), "the offer's press that opens the login's page")
+            expectNewScreen(.itemPage, timeout: 30)
+            guard let root = openNewItemEditor(itemId: itemId) else {
+                dumpTree(app, as: "n2-pictures-no-settings-editor")
+                XCTFail("the Edit of the login's page inside Settings' sheet opened no editor of the login in the look \(look.name); \(newItemLifeOnShow())")
+                return
+            }
+            let cancel = element(root + ".back")
+            picture("n2-settings-editor-" + look.name, settling: cancel)
+            enter(Self.typedName, into: element(root + ".name"), what: "the editor's name field")
+            pressNew(cancel, "the editor's Cancel")
+            let yes = element(root + ".leave.yes")
+            let keep = element(root + ".leave.keep")
+            picture("n2-settings-editor-leave-" + look.name, settling: yes) {
+                if !waitUntil(15, { yes.exists && keep.exists }) {
+                    dumpTree(app, as: "n2-pictures-no-leave-question")
+                    XCTFail("the editor's question before leaving did not come within 15 s of its Cancel with a name typed in the look \(look.name); \(newItemLifeOnShow())")
+                }
+            }
+            pressNew(yes, "the yes of the editor's question before leaving")
+            if !waitUntil(30, { !cancel.exists && self.newItemBack.exists }) {
+                dumpTree(app, as: "n2-pictures-editor-not-left")
+                XCTFail("the login's page did not come back within 30 s of the yes of the editor's question before leaving in the look \(look.name); \(newItemLifeOnShow())")
+            }
+        }
+    }
+
+    /// A login's page inside Settings' sheet right after Password health's offer saved a new password to it, with the
+    /// line of the step that follows and that line's Close, in each look. The login is one the test adds, so the new
+    /// password is saved to no login any other test uses.
+    func test08_LoginPageAfterTheOfferSavedANewPassword() {
+        for look in Self.looks {
+            startAtVault(look)
+            guard let itemId = offerForOwnLogin("offer", look) else { return }
+            pressNew(element(Self.offerNewPrefix + itemId), "the offer's press that makes a new password")
+            let stepLine = element(Self.offerStepId)
+            let close = element(Self.offerStepClosePrefix + itemId)
+            picture("n2-offer-saved-" + look.name, settling: stepLine) {
+                if !waitUntil(30, { self.currentNewScreen() == .itemPage && stepLine.exists && close.exists }) {
+                    dumpTree(app, as: "n2-pictures-no-offer-step")
+                    let editor = newEditorBack.exists ? "an editor stands, so the made password was not saved; " : ""
+                    XCTFail("the login's page with the line of the step after the offer's save and that line's Close did not stand within 30 s of the offer's press in the look \(look.name); \(editor)\(newItemLifeOnShow(stepLine))")
+                }
+            }
+        }
+    }
+
     // MARK: - Starts
 
     /// A new start of the app in [look], in English, and the wait for any of the new screens. The drivers' own wait is
@@ -189,6 +262,41 @@ final class N2PicturesTests: UITestCase {
         let context = LAContext()
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
         return context.biometryType
+    }
+
+    // MARK: - Password health's offer
+
+    /// From the open vault list in [look]: in the test's first look, a new login under a stamped name with a short
+    /// password, its id read off its page; then Settings and its press of the health page, the login's own check press
+    /// on the tab of the logins by when they were last checked, and the check answered as one that did not work, so the
+    /// page offers the login a new password and its page. That tab lists the logins whose last check did not work first,
+    /// newest first, so every later look finds the same login at the tab's top. The login's id, or nil after a failure.
+    /// No seeded login is checked here.
+    private func offerForOwnLogin(_ what: String, _ look: Look) -> String? {
+        let itemId: String
+        if let added = ownLoginId {
+            itemId = added
+        } else {
+            let name = "N2 pictures \(what) \(Int(Date().timeIntervalSince1970))"
+            guard addNewLogin(named: name, user: Self.ownUser, password: Self.ownPassword),
+                  let id = openNewEntry(named: name)
+            else { return nil }
+            pressNew(newItemBack, "the way back of the new login's page")
+            expectNewScreen(.vaultList, timeout: 30)
+            ownLoginId = id
+            itemId = id
+        }
+        openNewHealth()
+        chooseNewHealthTab("checked", words: "Last checked")
+        pressNew(element("vault.health.checked." + itemId + ".check"), "the new login's own check press on the health page")
+        pressNew(element("vault.health.run.1." + itemId + ".answer.bad"), "the check's answer that the new login did not work")
+        let offer = element(Self.offerOpenPrefix + itemId)
+        if !waitUntil(30, { offer.exists }) {
+            dumpTree(app, as: "n2-pictures-no-offer")
+            XCTFail("the health page offered nothing for the new login within 30 s of the check's answer that it did not work, in the look \(look.name); \(newHealthOnShow())")
+            return nil
+        }
+        return itemId
     }
 
     // MARK: - The lock screen

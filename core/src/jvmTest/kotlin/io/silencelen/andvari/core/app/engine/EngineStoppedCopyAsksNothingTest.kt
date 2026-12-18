@@ -94,7 +94,7 @@ class EngineStoppedCopyAsksNothingTest {
 
     // ---- the interfaces walked, by reflection ----
 
-    private val handedOutToo = listOf(FastUnlock::class.java, UnlockForFilling::class.java, WaitingChanges::class.java, MoveNotes::class.java, AskAgainApi::class.java)
+    private val handedOutToo = listOf(FastUnlock::class.java, UnlockForFilling::class.java, WaitingChanges::class.java, MoveNotes::class.java, AskAgainApi::class.java, FillOnePick::class.java)
 
     /** The computer's app interface and every interface of the app package that one of its members hands out. */
     internal fun interfaces(): List<Class<*>> {
@@ -627,11 +627,13 @@ class EngineStoppedCopyAsksNothingTest {
         w("AppApi.lock/0") { a.lock() }
         w("AppApi.quickUnlock/1") { a.quickUnlock(locked()) }
         // The quick unlock of the surface that only fills, at the lock screen as the app's own quick unlock was.
-        w("UnlockForFilling.quickUnlockForFilling/1") {
+        w("UnlockForFilling.quickUnlockForFilling/2") {
             a.lock()
-            (a as UnlockForFilling).quickUnlockForFilling(locked())
+            (a as UnlockForFilling).quickUnlockForFilling(locked(), null)
         }
-        w("UnlockForFilling.unlockForFilling/2") { (a as UnlockForFilling).unlockForFilling(locked(), strong) }
+        w("UnlockForFilling.unlockForFilling/3") { (a as UnlockForFilling).unlockForFilling(locked(), strong, null) }
+        w("FillOnePick.fillOnePick/3") { handed { h -> (a as FillOnePick).fillOnePick(bank(), FillRequester("com.example.shop", "shop.example")) { h(it) } } }
+        w("FillOnePick.fillOneCardPick/3") { handed { h -> (a as FillOnePick).fillOneCardPick(bank(), FillRequester("com.example.shop", "shop.example")) { h(it) } } }
         w("FastUnlock.unlockPuttingOffReKey/2") {
             a.lock()
             (a as FastUnlock).unlockPuttingOffReKey(locked(), strong)
@@ -710,7 +712,7 @@ class EngineStoppedCopyAsksNothingTest {
         assertEquals(cancelSends, cancelled.routes, "the Cancel sends the cancelling and the list read again, and nothing else")
         assertFalse((cancelled.result as? IntentResult)?.trouble?.name == "SERVER_STOPPED", "the Cancel is not refused: ${cancelled.result}")
         fun step(key: String) = steps.single { it.key == key }.let { Triple(it.routes, it.result, it.threw?.javaClass) }
-        assertEquals(step("AppApi.quickUnlock/1"), step("UnlockForFilling.quickUnlockForFilling/1"), "the filling surface's quick unlock asks and answers as the app's own")
+        assertEquals(step("AppApi.quickUnlock/1"), step("UnlockForFilling.quickUnlockForFilling/2"), "the filling surface's quick unlock asks and answers as the app's own")
         assertEquals(step("VaultContent.dismissNotice/0"), step("VaultContent.noticeShown/1"), "a notice reported shown asks nothing and answers as a notice dismissed")
         val tried = steps.single { it.key == "AppApi.tryOpeningAgain/1" }
         assertEquals(tryAgainOverAnOpenCopy, tried.result, "the first answer over an open stopped copy: STALE, the vault and the check as they were (${tried.threw})")
@@ -815,7 +817,7 @@ class EngineStoppedCopyAsksNothingTest {
         "ContactsApi.openContacts/0" to "opens from what this device holds; its refused read leaves the page as it was",
         "LinksApi.openLinks/0" to "opens from what this device holds; its refused read leaves the page as it was",
         "AppApi.unlock/2" to "opens this device's own copy, stopped, with its reads only",
-        "UnlockForFilling.unlockForFilling/2" to "opens this device's own copy, stopped, with its reads only",
+        "UnlockForFilling.unlockForFilling/3" to "opens this device's own copy, stopped, with its reads only",
         "VaultContent.spaceForMoveEverything/3" to "a reading before the move, not a send: null where it cannot be made, and the move answers the stop",
         "VaultContent.confirmImport/0" to "sends only a plan an import made; with none on show over the stopped copy it answers NotDone",
         "VaultContent.openExport/1" to "opens the export from this device's copy; its sync first fails as offline, which the screen says",

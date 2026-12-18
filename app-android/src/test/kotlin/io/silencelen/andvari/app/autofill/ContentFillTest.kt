@@ -139,7 +139,7 @@ class ContentFillTest {
         assertTrue(svc.contains("ContentFill.offersFor(content, form, trusted)"))
         assertTrue(svc.contains("ContentFillSession.HardLock.arm(ctx)"))
         val unlock = code("AutofillUnlockActivity.kt")
-        assertTrue(unlock.contains("overlayUnlock(model.api, locked, password)") && unlock.contains("overlayQuickUnlock(model.api, locked)"))
+        assertTrue(unlock.contains("overlayUnlock(model.api, locked, password, requester = fillRequester(form))") && unlock.contains("overlayQuickUnlock(model.api, locked, requester = fillRequester(form))"))
         assertFalse(unlock.contains("model.api.quickUnlock("), "the window's quick unlock is the one for filling")
         assertTrue(unlock.contains("ContentFillSession.ready(access.content)"))
         val session = code("ContentFillSession.kt")

@@ -117,7 +117,7 @@ class PasskeyCreateActivity : FragmentActivity() {
     private fun tryQuickUnlock(locked: LockedScreen, picked: CreateStep.Picked) {
         if (busy) return
         lifecycleScope.launch {
-            val r = runCatching { overlayQuickUnlock(model.api, locked) }.getOrElse { t ->
+            val r = runCatching { overlayQuickUnlock(model.api, locked, PASSKEY_UNLOCK_GRANTS_NO_FILL) }.getOrElse { t ->
                 errorText = unlockFaultWords(t, model.api.snapshot).shown()
                 return@launch
             }
@@ -134,7 +134,7 @@ class PasskeyCreateActivity : FragmentActivity() {
         busy = true
         errorText = null
         lifecycleScope.launch {
-            val r = runCatching { overlayUnlock(model.api, locked, password) }.getOrElse { t ->
+            val r = runCatching { overlayUnlock(model.api, locked, password, PASSKEY_UNLOCK_GRANTS_NO_FILL) }.getOrElse { t ->
                 busy = false
                 errorText = unlockFaultWords(t, model.api.snapshot).shown()
                 return@launch

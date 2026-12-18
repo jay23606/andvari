@@ -14,10 +14,14 @@ const g = globalThis as Record<string, unknown>;
 let page: Window | null = null;
 let added: string[] = [];
 
-/** Puts a page in place for this test file (before anything is drawn). */
+/**
+ * Puts a page in place for this test file (before anything is drawn). The page is 1000 × 768, narrower than the vault's
+ * two panes (1024 px and wider), so a screen is drawn in the one column these tests were written for; a test of the wide
+ * or the phone layout sets its own size (`openPage().happyDOM.setViewport`).
+ */
 export function openPage(url = "https://vault.example.org/"): Window {
   if (page) return page;
-  page = new Window({ url });
+  page = new Window({ url, width: 1000, height: 768 });
   added = [];
   for (const k of [...Object.getOwnPropertyNames(page), "window", "document"]) {
     if (k in g && k !== "window" && k !== "document") continue;

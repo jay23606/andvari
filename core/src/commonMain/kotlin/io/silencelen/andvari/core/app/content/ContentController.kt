@@ -917,6 +917,25 @@ internal class ContentController(
         fun cardField(itemId: String, field: String, recorded: Boolean): String? =
             FillRules.cardField(fillItem(itemId), field)?.also { if (recorded) used(itemId) }
 
+        /**
+         * A card's values for a fill, whole: each field the app fills, read as [cardField] reads it ("name", "number",
+         * "expMonth", "expYear", "cvv", "postal"); null when [itemId] is no card or has none of them. [recorded]: the read
+         * is a pick, recorded as one use.
+         */
+        fun fillCard(itemId: String, recorded: Boolean): CardData? {
+            val item = fillItem(itemId)
+            val field = listOf("name", "number", "expMonth", "expYear", "cvv", "postal").associateWith { FillRules.cardField(item, it) }
+            if (field.values.all { it == null }) return null
+            return CardData(
+                cardholderName = field["name"],
+                number = field["number"],
+                expMonth = field["expMonth"],
+                expYear = field["expYear"],
+                securityCode = field["cvv"],
+                postalCode = field["postal"],
+            ).also { if (recorded) used(itemId) }
+        }
+
         suspend fun attachment(itemId: String, attachmentId: String): AttachmentContent = openAttachment(itemId, attachmentId)
 
         fun csv(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {

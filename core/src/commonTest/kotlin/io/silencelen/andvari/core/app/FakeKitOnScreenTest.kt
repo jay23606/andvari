@@ -184,7 +184,7 @@ class FakeKitOnScreenTest {
         val (app, account) = lockedWithKitOwed()
         val serial = account.kitSerial
         val fill: UnlockForFilling = app
-        assertEquals(VaultUnlockResult.DONE, await { fill.unlockForFilling(assertNotNull(app.snapshot.locked), PW) })
+        assertEquals(VaultUnlockResult.DONE, await { fill.unlockForFilling(assertNotNull(app.snapshot.locked), PW, null) })
         assertEquals(AppPhase.UNLOCKED, app.snapshot.phase)
         assertEquals(serial, account.kitSerial, "the server's kit was not replaced")
         assertNull(app.account.kit)

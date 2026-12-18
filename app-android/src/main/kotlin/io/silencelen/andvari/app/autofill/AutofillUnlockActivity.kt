@@ -60,6 +60,7 @@ import io.silencelen.andvari.app.trust.quickUnlockWords
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.FastUnlock
+import io.silencelen.andvari.core.app.FillRequester
 import io.silencelen.andvari.core.app.LockedScreen
 import io.silencelen.andvari.core.app.QuickUnlockResult
 import io.silencelen.andvari.core.app.UnlockForFilling
@@ -76,9 +77,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  * ([io.silencelen.andvari.core.app.AccountSnapshot.kitDueAtOpening], [io.silencelen.andvari.app.trust.TrustModel.openedAsTheApp]).
  * It is also fast: the quiet raise of the account's password-hashing cost is put off to the next full unlock in the
  * app. Where the app interface has no such unlock, [FastUnlock] or the plain unlock.
+ *
+ * [requester] binds the one fill of this unlock: a pick by that requester (the same app, and the same site where
+ * there is one) goes at once; a pick by anyone else asks. A passkey window passes
+ * [io.silencelen.andvari.app.passkey.PASSKEY_UNLOCK_GRANTS_NO_FILL], so its unlock grants no fill.
  */
-internal suspend fun overlayUnlock(api: AppApi, locked: LockedScreen, password: String): VaultUnlockResult =
-    (api as? UnlockForFilling)?.unlockForFilling(locked, password)
+internal suspend fun overlayUnlock(api: AppApi, locked: LockedScreen, password: String, requester: FillRequester?): VaultUnlockResult =
+    (api as? UnlockForFilling)?.unlockForFilling(locked, password, requester)
         ?: (api as? FastUnlock)?.unlockPuttingOffReKey(locked, password)
         ?: api.unlock(locked, password)
 
@@ -86,9 +91,12 @@ internal suspend fun overlayUnlock(api: AppApi, locked: LockedScreen, password: 
  * The overlay's quick unlock: the shared code's quick unlock for filling ([UnlockForFilling.quickUnlockForFilling]),
  * since this window shows none of what the opening says (a line about a change that was not saved waits for andvari's
  * own next opening). Where the app interface has no such unlock, the app's quick unlock.
+ *
+ * [requester] binds the one fill of this unlock, as for [overlayUnlock]. A passkey window passes
+ * [io.silencelen.andvari.app.passkey.PASSKEY_UNLOCK_GRANTS_NO_FILL], so its unlock grants no fill.
  */
-internal suspend fun overlayQuickUnlock(api: AppApi, locked: LockedScreen): QuickUnlockResult =
-    (api as? UnlockForFilling)?.quickUnlockForFilling(locked) ?: api.quickUnlock(locked)
+internal suspend fun overlayQuickUnlock(api: AppApi, locked: LockedScreen, requester: FillRequester?): QuickUnlockResult =
+    (api as? UnlockForFilling)?.quickUnlockForFilling(locked, requester) ?: api.quickUnlock(locked)
 
 /**
  * What the unlock window says when an unlock threw: the lock as the lock, anything else as a fault
@@ -255,7 +263,7 @@ class AutofillUnlockActivity : FragmentActivity() {
     private fun tryQuickUnlock(locked: LockedScreen, form: ParsedForm, inlineRequest: InlineSuggestionsRequest?) {
         if (busy) return
         lifecycleScope.launch {
-            val r = runCatching { overlayQuickUnlock(model.api, locked) }.getOrElse { t ->
+            val r = runCatching { overlayQuickUnlock(model.api, locked, requester = fillRequester(form)) }.getOrElse { t ->
                 recordException(t)
                 errorText = unlockFaultWords(t, model.api.snapshot).shown()
                 return@launch
@@ -278,7 +286,7 @@ class AutofillUnlockActivity : FragmentActivity() {
         busy = true
         errorText = null
         lifecycleScope.launch {
-            val r = runCatching { overlayUnlock(model.api, locked, password) }.getOrElse { t ->
+            val r = runCatching { overlayUnlock(model.api, locked, password, requester = fillRequester(form)) }.getOrElse { t ->
                 recordException(t)
                 busy = false
                 errorText = unlockFaultWords(t, model.api.snapshot).shown()

@@ -4197,7 +4197,7 @@ on the new device". **The digits must be typed into E**, and are compared as tex
   `outer_unopenable` before either key is used. N checks that its `origin` equals the origin it pinned
   and checks `approveMac` over `outer`, all **before** any password prompt. N drops its ML-KEM key pair
   with the link, as it drops `nSec`: on pickup, on any stop and when the link ends. It then asks for the master password
-  on a screen naming the account and the instance ("Master password for *email* on *name* (*origin*)"),
+  on a screen naming the account's email and the server's full origin (never the server's own name),
   runs prelogin for `email` with purpose `device-link-pickup|<linkId>` at the pinned origin, derives
   the sign-in key (spec 01 §3) and signs the pickup with it (§2.1).
 - `POST /device-links/{linkId}/pickup { proof, totp?, device: { deviceSecret } }` + `X-Andvari-Proof`
