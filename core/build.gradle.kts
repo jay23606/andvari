@@ -187,8 +187,11 @@ tasks.withType<Test>().configureEach {
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-// The old-path guard (OldPathGuardTest in jvmTest) reads the shipped sources of every app as text: they are inputs of
-// the JVM tests, so a change in any of them runs the guard again instead of taking an earlier result from the cache.
+// The guards in jvmTest read files of the whole tree as text: the old-path guard (OldPathGuardTest) reads the shipped
+// sources of every app; others read the web version's and the extension's sources, every Kotlin, Kotlin script, Java
+// and Swift file of the tree (tests and build scripts included), the spec, the iPhone build's scripts and the test
+// vectors' oracle. They are inputs of the JVM tests, so a change in any of them runs the guards again instead of
+// taking an earlier result from the cache.
 tasks.withType<Test>().matching { it.name == "jvmTest" }.configureEach {
     inputs.files(
         rootProject.fileTree(rootProject.projectDir) {
@@ -198,10 +201,21 @@ tasks.withType<Test>().matching { it.name == "jvmTest" }.configureEach {
                 "app-ios/Andvari/**", "app-ios/AndvariAutoFill/**", "app-ios/AndvariSafari/**",
                 // the secret fields' guard (IphoneSecretFieldGuardTest) also reads the Mac tests' seam
                 "app-ios/AndvariTests/**",
+                // the web version's and the extension's sources, and the debug build's and the zero-key tripwire's
+                // source sets, which the guards over every non-test source set read
+                "web/src/**", "extension/src/**", "app-android/src/debug/**", "core/src/jvmTripwire/**",
+                // every Kotlin, Kotlin script, Java and Swift file: some guards walk the whole tree for them
+                "**/*.kt", "**/*.kts", "**/*.java", "**/*.swift",
+                // the spec, the iPhone build's scripts and a copy of the spec under the app, the test vectors' oracle
+                "spec/**", "app-ios/scripts/**", "app-ios/**/public-instance.json", "tools/vector-gen/oracle/src/**",
             )
-            exclude("**/build/**", "**/node_modules/**")
+            // build output, installed packages and the build tools' own folders, which the guards skip too
+            exclude("**/build/**", "**/node_modules/**", "**/.gradle/**", "**/.kotlin/**", "**/.idea/**")
         },
     ).withPropertyName("oldPathGuardSources").withPathSensitivity(PathSensitivity.RELATIVE)
+    // a guard also reads the iPhone app's .gitignore, which Gradle's default excludes drop from every file tree
+    inputs.files(rootProject.file("app-ios/.gitignore")).withPropertyName("iphoneGitignore")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 // checkIphoneReleaseWording: the iPhone's release refuses while a line it can draw still waits for its approved words

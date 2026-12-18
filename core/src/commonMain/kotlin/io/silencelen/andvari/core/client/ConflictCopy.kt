@@ -15,4 +15,12 @@ import io.silencelen.andvari.core.crypto.CryptoProvider
 object ConflictCopy {
     fun id(crypto: CryptoProvider, itemId: String, rev: Long): String =
         Bytes.uuidV4FromBytes(crypto.sha256("conflict|$itemId|$rev".encodeToByteArray()))
+
+    /**
+     * The mark id of the held version [blob] of [itemId] (its sealed bytes as kept): sha256("copyput|itemId|blob") shaped
+     * as a UUID, the label and shaping the web client keys a conflict copy's mark with. One held version has one mark id,
+     * whatever flagged rev displaced it, so each version is kept as a copy source of its own under it. Read without a key.
+     */
+    fun markId(crypto: CryptoProvider, itemId: String, blob: String?): String =
+        Bytes.uuidV4FromBytes(crypto.sha256("copyput|$itemId|${blob ?: ""}".encodeToByteArray()))
 }

@@ -1837,6 +1837,27 @@ enum class CopyKey(
     /** As [NOTICE_ITEM_BROUGHT_BACK_ONE], {0} changes in the vault {1} (or one whose item's name is not known). */
     NOTICE_ITEM_BROUGHT_BACK_MANY("{0} of your changes in “{1}” brought back items that had been deleted elsewhere. They're back with your changes, and no copies were made."),
 
+    /**
+     * {0} the item, {1} the vault. A notice: a delete this device sent was not applied, because the item had been
+     * changed elsewhere first (by another device or another member); the item is back as it stands on the server.
+     */
+    NOTICE_ITEM_DELETE_REFUSED_ONE("“{0}” in “{1}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."),
+
+    /** As [NOTICE_ITEM_DELETE_REFUSED_ONE], for one item whose name is not known: {0} the vault. */
+    NOTICE_ITEM_DELETE_REFUSED_UNNAMED("An item in “{0}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."),
+
+    /** As [NOTICE_ITEM_DELETE_REFUSED_ONE], {0} deletes in the vault {1}. */
+    NOTICE_ITEM_DELETE_REFUSED_MANY("{0} items in “{1}” weren't deleted: they had been changed elsewhere. They're back with those changes. Delete them again if you still want them gone."),
+
+    /** As [NOTICE_ITEM_DELETE_REFUSED_ONE], in a vault with no name to show: {0} the item. */
+    NOTICE_ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME("“{0}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."),
+
+    /** As [NOTICE_ITEM_DELETE_REFUSED_UNNAMED], in a vault with no name to show. */
+    NOTICE_ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME("An item wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."),
+
+    /** As [NOTICE_ITEM_DELETE_REFUSED_MANY], in a vault with no name to show: {0} how many. */
+    NOTICE_ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME("{0} items weren't deleted: they had been changed elsewhere. They're back with those changes. Delete them again if you still want them gone."),
+
     // A conflict copy of an item with files waits on this device (ItemNotice.CONFLICT_COPY_WAITS). The line is an opening
     // chosen by the copy's road (the other change from a push answer, or a flagged row), then a closing chosen by where the
     // copy waits (kept at rest on this device, or held in memory only), joined by one space.

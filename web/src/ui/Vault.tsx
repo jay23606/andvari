@@ -87,6 +87,7 @@ import { DELETED_PARKED_ONE, VAULT_OPTION_SHARED } from "./copy";
 import { PASSKEY_STAYS_COPY, PASSKEY_STAYS_MOVE } from "./copy";
 import { trashRestoreLeftOutText, versionRestoreLeftOutText } from "./copy";
 import { ITEM_REPLAY_SEE_EARLIER_VERSIONS, itemReplayNotice } from "./copy";
+import { ITEM_DELETE_REFUSED_MANY, ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME, ITEM_DELETE_REFUSED_ONE, ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME, ITEM_DELETE_REFUSED_UNNAMED, ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME } from "./copy";
 import { CARD_NUMBER_HIDDEN_SPOKEN, EDITOR_SECRET_KEPT_HINT, HIDDEN_SPOKEN, HIDE_FIELD_NAMED, SHOW_FIELD_NAMED } from "./copy";
 import { GENERATE_SAVED_ELSEWHERE, GENERATE_SAVED_ELSEWHERE_UNNAMED, GENERATE_SAVED_SITE_STEP, GENERATE_WAITING_SITE_STEP, SAVED_HERE_WAITING } from "./copy";
 import { clearEditorCuts, closedByLock, type EditorCutLine, editorCutLines, noteEditorCut } from "./editorcut";
@@ -326,6 +327,10 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   /** INV-EDIT (root cause A §5.1, A1b): the vault the open editor was bound to when it OPENED on an existing item.
    *  The save names it; a home that changed since refuses the save ("reopen it") instead of re-targeting it. */
   const [editingVaultId, setEditingVaultId] = useState<string | null>(null);
+  /** The revision of the item the open editor's copy was made from: read once as the editor opened on an existing item,
+   *  never refreshed while it is open, and kept by a refused save. The save goes from it, so a change that synced in
+   *  meanwhile meets the server's conflict handling instead of being overwritten. */
+  const [editingRev, setEditingRev] = useState<number | null>(null);
   // The open item and the editor as this render has them, for followStore (which runs outside a render), and whether
   // the mounted editor holds typing that was not saved (the Editor writes it at each of its renders).
   const selectedRef = useRef<string | null>(selected);
@@ -507,6 +512,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     setEditorPassword(null);
     setGenerateSaid(null);
     setEditingVaultId(null);
+    setEditingRev(null);
     setSelected(null);
   }, [store]);
   const refresh = followStore;
@@ -733,6 +739,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     setSavedElsewhere(null);
     setLockCut([]);
     setEditingVaultId(null);
+    setEditingRev(null);
     setImportOpen(false);
     setExportMode(null);
     setSelected(null);
@@ -763,7 +770,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     saveWaiting.current = true;
     closedWhileSaving.current = false;
     try {
-      await store.save(selected, doc, newFiles, onProgress, selected !== null ? (editingVaultId ?? undefined) : vaultId);
+      // An edit also names the revision its editor opened on; a new item names none.
+      await store.save(selected, doc, newFiles, onProgress, selected !== null ? (editingVaultId ?? undefined) : vaultId, selected !== null ? (editingRev ?? undefined) : undefined);
     } finally {
       saveWaiting.current = false;
     }
@@ -839,7 +847,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     let outcome: "WAITING" | "APPLIED";
     try {
       try {
-        await store.save(itemId, doc, [], undefined, it.vaultId);
+        // Goes from the revision the offer read (openedRev): a change synced in meanwhile meets the server's conflict handling.
+        await store.save(itemId, doc, [], undefined, it.vaultId, it.rev);
       } catch (err) {
         if (!stillHere()) return;
         const owns = it.vaultId === account.personalVaultId || account.roleFor(it.vaultId) === "owner";
@@ -847,6 +856,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
         setEditorPassword(made);
         setEditing(it.doc);
         setEditingVaultId(it.vaultId);
+        setEditingRev(it.rev);
         return;
       }
       refresh();
@@ -1200,7 +1210,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             onUsed={() => usage.record(current.itemId)}
             editWaits={offerSaving}
             writesWait={offerSavingItem === current.itemId}
-            onEdit={() => { if (offerSavingRef.current !== null) return; const e = store.editItem(current.itemId); if (e) { setEditing(e.doc); setEditingVaultId(e.vaultId); } }}
+            onEdit={() => { if (offerSavingRef.current !== null) return; const e = store.editItem(current.itemId); if (e) { setEditing(e.doc); setEditingVaultId(e.vaultId); setEditingRev(e.rev); } }}
             onDelete={() => remove(current.itemId)}
             onMoved={() => { leaveItem(); refresh(); }}
             onBack={() => setSelected(null)}
@@ -1504,6 +1514,18 @@ export function noticeBody(n: LifecycleNotice): { body: string; warn: boolean } 
       const count = n.parkedCount ?? 1;
       if (count === 1) return { warn: false, body: n.itemName !== undefined ? fill(ITEM_BROUGHT_BACK, n.itemName, name) : fill(ITEM_BROUGHT_BACK_UNNAMED, name) };
       return { warn: false, body: fill(ITEM_BROUGHT_BACK_MANY, String(count), name) };
+    }
+    case "item-delete-refused": {
+      // Picked as core's itemDeleteRefusedNotice picks it: a vault with no name to show takes the forms without one; two
+      // or more are counted and none is named; one is named where its name is known.
+      const count = n.parkedCount ?? 1;
+      const item = count <= 1 && n.itemName !== undefined && n.itemName.trim() !== "" ? n.itemName : undefined;
+      if (n.vaultName.trim() === "") {
+        if (count > 1) return { warn: false, body: fill(ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME, String(count)) };
+        return { warn: false, body: item !== undefined ? fill(ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME, item) : ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME };
+      }
+      if (count > 1) return { warn: false, body: fill(ITEM_DELETE_REFUSED_MANY, String(count), n.vaultName) };
+      return { warn: false, body: item !== undefined ? fill(ITEM_DELETE_REFUSED_ONE, item, n.vaultName) : fill(ITEM_DELETE_REFUSED_UNNAMED, n.vaultName) };
     }
     case "saved-over-change": {
       // A vault with no name to show drops its part; two or more items are counted and none is named.

@@ -141,7 +141,7 @@ class ConflictCopyGivenUpOtherVersionTest {
         val files = listOf(rig.peerFile(x, FILE_PASSPORT), rig.peerFile(x, FILE_LEASE))
         val doc = WINNING_DOC.copy(attachments = files)
         val displaced = rig.peerWrites(x, doc)
-        val flagged = rig.peerWrites(x, doc, conflict = true)
+        val flagged = rig.peerWrites(x, doc.copy(notes = "the winning co-writer's note"), conflict = true)
         markGivenUp(rig, x, flagged.rev, if (markTheDisplacedVersion) displaced.blob else versionFive(rig, x, flagged.rev).blob)
         if (restartBetween) restart(rig)
         val lease = files.single { it.name == FILE_LEASE.name }
@@ -168,9 +168,9 @@ class ConflictCopyGivenUpOtherVersionTest {
 
     /**
      * PROVES: a given-up mark made for version 5 under the id the item and the flagged rev give never stops the flagged
-     * road's copy of the flagged row (another version) at that rev: the copy's job is made, it is said to wait on the
-     * flagged road while a file read faults, it is never said given up, and it lands with the row's text and every file
-     * before the item's mark comes off.
+     * road's copy of the displaced version (another version) at that rev: the copy's job is made, it is said to wait on
+     * the flagged road while a file read faults, it is never said given up, and it lands with the displaced version's
+     * text and every file before the item's mark comes off.
      *
      * RED TODAY: the flagged road counts a kept given-up mark of any version under the id as the copy given up (ItemEngine
      * givenUpUnder): no copy is needed, and the mark is cleared with no copy and no word. "a job is made for the copy and

@@ -456,6 +456,58 @@ object HouseholdCopy {
         const val OLDER_WON = io.silencelen.andvari.core.client.items.ItemCounter.REASON_OLDER_WON
     }
 
+    // ---- a delete the server refused, as the item had been changed elsewhere first (kind `item-delete-refused`) ----
+    // One constant per form, byte for byte as approved: the twins of the item engine's CopyKey entries
+    // NOTICE_ITEM_DELETE_REFUSED_*. {0}: the item's name, the vault's name, or the count; where a form names a vault
+    // after an item's name or a count, {1} is the vault's name. The forms without a vault are for a vault whose name is
+    // blank.
+
+    /** One item, named, in the vault {1}. */
+    const val ITEM_DELETE_REFUSED_ONE: String =
+        "“{0}” in “{1}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."
+
+    /** One item whose name is not known, in the vault {0}. */
+    const val ITEM_DELETE_REFUSED_UNNAMED: String =
+        "An item in “{0}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."
+
+    /** {0} items in the vault {1}. */
+    const val ITEM_DELETE_REFUSED_MANY: String =
+        "{0} items in “{1}” weren't deleted: they had been changed elsewhere. They're back with those changes. Delete them again if you still want them gone."
+
+    /** One item, named, in a vault with no name to show. */
+    const val ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME: String =
+        "“{0}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."
+
+    /** One item whose name is not known, in a vault with no name to show. */
+    const val ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME: String =
+        "An item wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone."
+
+    /** {0} items in a vault with no name to show. */
+    const val ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME: String =
+        "{0} items weren't deleted: they had been changed elsewhere. They're back with those changes. Delete them again if you still want them gone."
+
+    /**
+     * The sync engine's line for an `item-delete-refused` notice (not a warning): [count] deletes the server refused in
+     * the vault [vaultName], naming [itemName] where it counts one and the name is known; the forms without a vault when
+     * [vaultName] is blank.
+     */
+    fun itemDeleteRefusedNotice(count: Int, itemName: String?, vaultName: String): String {
+        val name = itemName?.takeIf { it.isNotBlank() && count <= 1 }
+        val n = count.toString()
+        if (vaultName.isBlank()) {
+            return when {
+                count > 1 -> fillSlots(ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME, n)
+                name != null -> fillSlots(ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME, name)
+                else -> ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME
+            }
+        }
+        return when {
+            count > 1 -> fillSlots(ITEM_DELETE_REFUSED_MANY, n, vaultName)
+            name != null -> fillSlots(ITEM_DELETE_REFUSED_ONE, name, vaultName)
+            else -> fillSlots(ITEM_DELETE_REFUSED_UNNAMED, vaultName)
+        }
+    }
+
     /** [template] with each `{n}` slot replaced by [args]`[n]` in one pass, so a value is never read as a slot itself. */
     private fun fillSlots(template: String, vararg args: String): String {
         val out = StringBuilder(template.length + 32)

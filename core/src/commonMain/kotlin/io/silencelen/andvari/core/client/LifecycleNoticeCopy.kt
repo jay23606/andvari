@@ -56,6 +56,10 @@ object LifecycleNoticeCopy {
             // Item rows below this device's mark. The vault forms, or those without a vault when its name is blank.
             io.silencelen.andvari.core.client.items.ItemCounter.NOTICE_KIND ->
                 HouseholdCopy.itemReplayVaultNotice(n.reason, n.setAside, n.parkedCount ?: 1, n.vaultName)
+            // Deletes the server refused, the item changed elsewhere first (the item engine's kind too). The vault forms, or
+            // those without a vault when its name is blank.
+            io.silencelen.andvari.core.client.items.ItemNotice.ITEM_DELETE_REFUSED ->
+                Pair(HouseholdCopy.itemDeleteRefusedNotice(n.parkedCount ?: 1, n.itemName, n.vaultName), false)
             else -> Pair( // "anomaly"
                 "The server says you lost access to “$name”, but this couldn’t be verified as a real owner action. " +
                     "A sealed copy of its data is kept on this device for 30 days" + (heldAt?.let { " ($it)" } ?: "") + ". " +

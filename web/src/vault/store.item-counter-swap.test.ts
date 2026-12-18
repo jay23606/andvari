@@ -2,12 +2,13 @@
 // the Settings switch's OFF, a server's policy that forbids the copy, another tab's removal of the copy, the browser
 // closing the copy under the page, and the breaker for a copy whose commits do not land. Bob holds the newer version of
 // an item; the server serves an older one with the conflict flag, so the older one becomes the item and the newer one is
-// the source of the copy this browser owes; the flag's clear waits on the item's archived versions. The source of the
-// copy and its mark move together, in the step that lets go of the offline copy: every later send of the copy goes under
-// the mark's own id and change id, the line that an older version won is said once over every page, and a copy left on
-// disk keeps the mark closed, so that neither a page that still uses it nor one loaded over it later sends the copy or
-// says the line again. Where nothing is kept at rest any more, both live in the page's memory: a copy not yet taken is
-// counted apart from that page's changes, as one owed only in the page, and a reload forgets both.
+// the source of the copy this browser owes; the flag's clear waits on the item's archived versions. Where the copy is
+// deleted or sealed for its removal, the source of the copy and its mark move together into the page's memory, in the
+// step that lets go of the offline copy: every later send of the copy goes under the mark's own id and change id, the
+// line that an older version won is said once over every page, a copy not yet taken is counted apart from that page's
+// changes, as one owed only in the page, and a reload forgets both. Where the copy stays on disk, its source and its
+// mark stay there as they are: the page that let go of it sends nothing more of a copy not yet taken and says nothing
+// of it, and the copy's next opening sends it once, under the same id and change id, and says the line once.
 import { forceCloseDatabase } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mutation, PushResponse, WireItem } from "../api/types";
@@ -87,7 +88,7 @@ describe("the conflict copy owed from a newer version held here, when the page l
         expect(g.server.items.get(x)!.conflict, "the flag's clear was taken").toBe(false);
         expect(g.bob.store.copySourceOf(x), "nothing is owed any more").toBeNull();
         expect(afterReload, "nothing of the copy is sent after the reload").toEqual([]);
-        if (leftOnDisk !== null) expect(leftOnDisk, "the copy left on disk keeps no source, so no page loaded over it owes the copy; its mark stays as it is").toEqual({ source: false, marks: ["said"] });
+        if (leftOnDisk !== null) expect(leftOnDisk, "the copy left on disk keeps its source and its mark as they are, the mark said, so no page loaded over it sends the copy").toEqual({ source: true, marks: ["said"] });
       });
     });
   }
@@ -128,7 +129,7 @@ describe("the conflict copy owed from a newer version held here, when the page l
     });
   });
 
-  it("the copy's put taken by the server and its answer lost, then the browser closing the copy under the page: the page sends the copy again under the same id and change id, says the line once on the journal's answer, and the page loaded again over the copy left on disk sends nothing and says nothing", async () => {
+  it("the copy's put taken by the server and its answer lost, then the browser closing the copy under the page: the page sends nothing more of the copy, and the page loaded again over the copy left on disk sends it once, under the same id and change id, and says the line once on the journal's answer", async () => {
     await withPersistentStorage(async () => {
       const g = await rig();
       const x = await g.itemSeenAt([2, 3, 5]);
@@ -159,13 +160,13 @@ describe("the conflict copy owed from a newer version held here, when the page l
       expect(sends(g, x, from), "sent again once, under the same copy id and change id").toEqual({ puts: 2, copyIds: 1, changeIds: 1 });
       expect(says.count(), "said once, over both pages").toEqual(ONCE);
       expect(passwordsOf(g, x), "one copy, of the newer version").toEqual([passwordAt(5)]);
-      expect(triedOtherPuts(g.server, x, atReload).filter((m) => m.baseItemRev === 0), "nothing of the copy is sent after the reload").toEqual([]);
+      expect(triedOtherPuts(g.server, x, atReload).filter((m) => m.baseItemRev === 0), "the page loaded again over the copy sends it once (the page that let go of the copy sent nothing of it)").toHaveLength(1);
       expect(g.server.items.get(x)!.conflict, "the flag's clear was taken").toBe(false);
       expect(again.store.copySourceOf(x), "nothing is owed any more").toBeNull();
     });
   });
 
-  it("two pages of this browser open over one offline copy, both owing the copy whose put the server took with its answer lost, then the browser closing the copy under both: the page that took the copy's records with it sends the copy again once, under the same id and change id, and the line is said once over both pages", async () => {
+  it("two pages of this browser open over one offline copy, both owing the copy whose put the server took with its answer lost, then the browser closing the copy under both: neither page sends the copy or says the line, the copy left on disk keeps its source and its mark, and the page loaded again over it sends the copy once, under the same id and change id, and says the line once over every page", async () => {
     await withPersistentStorage(async () => {
       const g = await rig();
       const x = await g.itemSeenAt([2, 3, 5]);
@@ -194,15 +195,23 @@ describe("the conflict copy owed from a newer version held here, when the page l
           says.look(page);
         }
       }
-      expect(sends(g, x, atClose), "sent again once after the close, under the copy's id and change id").toEqual({ puts: 1, copyIds: 1, changeIds: 1 });
+      expect(sends(g, x, atClose), "neither page sends the copy after the close").toEqual({ puts: 0, copyIds: 0, changeIds: 0 });
+      expect(says.count(), "nor says the line").toEqual(NONE);
+      expect(await recordsAtRest(x), "the copy left on disk keeps its source and its mark, still put").toEqual({ source: true, marks: ["put"] });
+      other.store.close();
+      lock(g);
+      const again = await g.reload();
+      says.look(again);
+      await again.store.sync().catch(() => undefined);
+      says.look(again);
+      expect(sends(g, x, atClose), "the page loaded again over the copy sends it once").toEqual({ puts: 1, copyIds: 1, changeIds: 1 });
       expect(sends(g, x, from), "every put of the copy goes under one id and one change id").toMatchObject({ copyIds: 1, changeIds: 1 });
-      expect(says.count(), "the line is said once over both pages").toEqual(ONCE);
+      expect(says.count(), "the line is said once over every page").toEqual(ONCE);
       expect(passwordsOf(g, x), "one copy, of the newer version").toEqual([passwordAt(5)]);
-      expect(await recordsAtRest(x), "the copy left on disk keeps no source and its mark closed").toEqual({ source: false, marks: ["said"] });
     });
   });
 
-  it("the copy's put taken by the server and its answer lost, then the browser closing the copy under the page, and the page closed before its next sync: its source and its mark left the copy with the page, so the page loaded again over the copy left on disk puts nothing and says nothing, as after a reload of a page that keeps nothing at rest; until then the copy was counted apart from the page's changes, as one owed only in the page", async () => {
+  it("the copy's put taken by the server and its answer lost, then the browser closing the copy under the page, and the page closed before its next sync: its source and its mark stayed in the copy left on disk, so the page loaded again over it sends the copy once, under the same id and change id, and says the line once; until then the page did not count it as owed only in the page", async () => {
     await withPersistentStorage(async () => {
       const g = await rig();
       const x = await g.itemSeenAt([2, 3, 5]);
@@ -229,22 +238,19 @@ describe("the conflict copy owed from a newer version held here, when the page l
       says.look(again);
       await again.store.sync();
       says.look(again);
-      // The source and the mark the page forgot are never rebuilt: nothing made from them is sent again. The flag the page
-      // loaded again finds takes the road of a flagged item whose source this page does not hold: at most one copy, of
-      // the version the flagged row displaced, read from the item's history, never of that row's own text, and said only
-      // in the words of that road.
+      // The source and the mark stayed at rest as they were: the page loaded again over the copy sends it once, under the
+      // mark's own change id, of the newer version held here, and says the line once.
       const copyPuts = triedOtherPuts(g.server, x, atReload).filter((m) => m.baseItemRev === 0);
-      expect(copyPuts.filter((m) => forgotten.has(m.mutationId)), "nothing made from the forgotten source and mark is sent after the reload").toEqual([]);
-      expect(copyPuts.length, "at most one copy is put after the reload").toBeLessThanOrEqual(1);
-      expect(copyPuts.map((m) => g.openPut(m).login?.password).filter((p) => p !== passwordAt(5)), "of the version the flagged row displaced, never of that row's text").toEqual([]);
+      expect(copyPuts.filter((m) => forgotten.has(m.mutationId)), "the page loaded again sends the copy once, under the same change id").toHaveLength(1);
+      expect(copyPuts.length, "and puts no other copy").toBe(1);
+      expect(copyPuts.map((m) => g.openPut(m).login?.password).filter((p) => p !== passwordAt(5)), "of the newer version held here").toEqual([]);
       const copyLines = again.store.notices().filter((n) => n.kind.startsWith("conflict-copy-"));
-      expect(copyLines.filter((n) => n.road !== "flagged"), "what is said of a copy made after the reload is said in the words of a flagged row's copy").toEqual([]);
       expect(copyLines.length, "at most once").toBeLessThanOrEqual(1);
-      expect(says.count(), "nothing is said").toEqual(NONE);
-      expect(sends(g, x, from), "the one put the server took").toEqual({ puts: 1, copyIds: 1, changeIds: 1 });
+      expect(says.count(), "the line is said once").toEqual(ONCE);
+      expect(sends(g, x, from), "the put the server took and the one sent again, under one id and one change id").toEqual({ puts: 2, copyIds: 1, changeIds: 1 });
       expect(passwordsOf(g, x), "one copy, of the newer version").toEqual([passwordAt(5)]);
       expect(again.store.copySourceOf(x), "the page loaded again owes nothing").toBeNull();
-      expect({ unsent, owedInPage }, "before the page closed, the copy not yet taken was owed only in the page, counted apart from its changes").toEqual({ unsent: 0, owedInPage: 1 });
+      expect({ unsent, owedInPage }, "before the page closed, it did not count the copy left on disk as owed only in the page").toEqual({ unsent: 0, owedInPage: 0 });
     });
   });
 
@@ -319,7 +325,7 @@ describe("the conflict copy owed from a newer version held here, when the page l
     expect(passwordsOf(g, x, others), "one copy, of the newer version").toEqual([passwordAt(5)]);
     expect(triedOtherPuts(g.server, x, atReload).filter((m) => m.baseItemRev === 0), "nothing of the copy is sent after the reload").toEqual([]);
     expect(g.server.items.get(x)!.conflict, "the flag's clear was taken").toBe(false);
-    expect(leftOnDisk, "the copy left on disk keeps no source, so no page loaded over it owes the copy; its mark stays as it is").toEqual({ source: false, marks: ["said"] });
+    expect(leftOnDisk, "the copy left on disk keeps its source and its mark as they are, the mark said, so no page loaded over it sends the copy").toEqual({ source: true, marks: ["said"] });
   });
 
   it("two pages of this browser open over one offline copy, both owing the copy whose put the server took with its answer lost, then three commits of the copy do not land in the first page, so it lets go of the copy, which the second page still uses: the first page sends the copy again under the same id and change id and says the line once, and the second page neither sends the copy again nor says the line", async () => {

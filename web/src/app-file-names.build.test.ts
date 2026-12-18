@@ -14,8 +14,8 @@ import { loadingTags, sha384 } from "./webcache.testkit";
  * rarely keep their names across releases and browsers download nothing new for them. With the salt set, every hashed
  * file under assets/ gets a new name, the vendored chunks and the proof-of-work worker included, and the page names the
  * integrity of the renamed files. In every build the page preloads its modules, each with its integrity, before the
- * entry script that imports them, and its one unhashed boot file, theme-boot.js, keeps its name and carries its
- * integrity too.
+ * entry script that imports them, and its unhashed boot files, theme-boot.js and boot-shell.css, keep their names and
+ * carry their integrity too.
  *
  * That an empty salt is the build it has always been is read in the configuration itself: with the salt empty, the
  * resolved web/vite.config.ts holds no salt plugin, no worker plugin of the salt, and the build's own literal name

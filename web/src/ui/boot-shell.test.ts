@@ -49,10 +49,12 @@ describe("the pre-hydration boot shell", () => {
   });
 
   it("the delay is CSS, not script — the document's CSP has no 'unsafe-inline' for scripts", () => {
-    expect(html).toMatch(/\.boot-stuck\s*\{[^}]*animation:[^}]*\}/);
-    expect(html).toContain("@keyframes boot-stuck");
+    // The boot rules live in public/boot-shell.css: style-src is 'self', so index.html holds no inline CSS.
+    const css = readFileSync(fileURLToPath(new URL("../../public/boot-shell.css", import.meta.url)), "utf8");
+    expect(css).toMatch(/\.boot-stuck\s*\{[^}]*animation:[^}]*\}/);
+    expect(css).toContain("@keyframes boot-stuck");
     // Hidden until it fires: an 8 s reveal that starts visible would accuse a normal cold start.
-    expect(html).toMatch(/\.boot-stuck\s*\{[^}]*opacity:\s*0[^}]*\}/);
+    expect(css).toMatch(/\.boot-stuck\s*\{[^}]*opacity:\s*0[^}]*\}/);
     // The ONLY <script> tags are the same-origin classic theme boot and the module entry.
     const scripts = html.match(/<script\b[^>]*>/g) ?? [];
     expect(scripts).toEqual(['<script src="/theme-boot.js">', '<script type="module" src="/src/main.tsx">']);

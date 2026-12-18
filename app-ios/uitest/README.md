@@ -46,6 +46,11 @@ that is not a part and a class, or that names a class with no file under `Tests/
 part left with no class. A run that names its tests runs them in part 1; parts 2 and 3 then build nothing and
 end at once.
 
+A class drawn over the made-up demo vault gets part 0, which none of the three runs: the parts link the release
+Kotlin framework, which hands out no demo. The pictures job, which links the debug one, runs it instead, after the
+pages shown as sheets (`SheetPagesTests`), in every run that names no tests. A run that names such a class runs it
+in part 1, where it cannot pass.
+
 A card is filled only into a payment provider's card form (owner decision 2026-11-14), so the test site has a
 stand-in provider: `https://pay.andvari-uitest.test:8443` (`UITEST_PROVIDER_ORIGIN` in `env.sh`), the same server
 under its own name, which the certificate carries too. Only the Safari extension's UI-test build lists it as a

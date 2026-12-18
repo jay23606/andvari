@@ -678,6 +678,7 @@ object ContentCopy {
                 else fillNames(CopyKey.NOTICE_ITEM_BROUGHT_BACK_MANY, said(count.toString()), name),
                 false,
             )
+            ItemNotice.ITEM_DELETE_REFUSED -> Pair(deleteRefused(n), false)
             ItemNotice.WITHHELD -> Pair(fillNames(CopyKey.NOTICE_WITHHELD, name), true)
             // "…while the vault was deleted" only where it was: a vault the server took away with no verified reason, or
             // one the account is a member of again after a removal or a departure, has a line of its own.
@@ -857,6 +858,25 @@ object ContentCopy {
             item != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_ONE_NO_VAULT, said(item))
             vault != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED, vault)
             else -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED_NO_VAULT)
+        }
+    }
+
+    /**
+     * The refused-delete notice ([ItemNotice.ITEM_DELETE_REFUSED]), said once per vault: [ItemNotice.count] above 1 takes
+     * the MANY forms; one names the item where its name is known. A vault with no name to show takes the forms without a
+     * vault. The sync engine's twin is [io.silencelen.andvari.core.client.HouseholdCopy.itemDeleteRefusedNotice].
+     */
+    private fun deleteRefused(n: ItemNotice): String {
+        val count = n.count ?: 1
+        val vault = n.vaultName.takeIf { it.isNotBlank() }?.let { Slot(it, named = true) }
+        val item = n.itemName?.takeIf { it.isNotBlank() }
+        return when {
+            count > 1 && vault != null -> fillNames(CopyKey.NOTICE_ITEM_DELETE_REFUSED_MANY, said(count.toString()), vault)
+            count > 1 -> fillNames(CopyKey.NOTICE_ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME, said(count.toString()))
+            item != null && vault != null -> fillNames(CopyKey.NOTICE_ITEM_DELETE_REFUSED_ONE, said(item), vault)
+            item != null -> fillNames(CopyKey.NOTICE_ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME, said(item))
+            vault != null -> fillNames(CopyKey.NOTICE_ITEM_DELETE_REFUSED_UNNAMED, vault)
+            else -> fillNames(CopyKey.NOTICE_ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME)
         }
     }
 

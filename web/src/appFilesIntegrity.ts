@@ -13,9 +13,9 @@ import type { Plugin } from "vite";
  * The proof-of-work worker is the one built file the page does not load: vault/pow.ts starts it by URL, and a worker's
  * script cannot carry an integrity value.
  *
- * The page's one small unhashed boot file, theme-boot.js (copied from public/ to the top of the build folder, and kept
- * under its name), is checked the same way by a second step ({@link withBootFileIntegrity}): its bytes are fixed at
- * build time, so the page names their SHA-384 too.
+ * The page's small unhashed boot files, theme-boot.js and boot-shell.css (copied from public/ to the top of the build
+ * folder, and kept under their names), are checked the same way by a second step ({@link withBootFileIntegrity}):
+ * their bytes are fixed at build time, so the page names their SHA-384 too.
  */
 
 /** The value of attribute [name] in the opening tag [tag], or null when the tag has none. */
@@ -97,7 +97,7 @@ function tagWithIntegrity(tag: string, path: string, readFile: (path: string) =>
 
 /**
  * [page] with the integrity of the file on every `<script src>` and `<link rel="stylesheet">` that loads a local file
- * outside `assets/` (today theme-boot.js, the boot file public/ holds), read by [readFile] by its path in the build
+ * outside `assets/` (today theme-boot.js and boot-shell.css, from public/), read by [readFile] by its path in the build
  * folder. Throws when the page loads such a file that the build did not write. The build runs it after
  * {@link withIntegrity}, which checks the files under `assets/`; together every script and stylesheet file the page
  * loads carries its SHA-384.

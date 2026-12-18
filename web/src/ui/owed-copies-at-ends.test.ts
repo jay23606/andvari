@@ -133,12 +133,12 @@ describe("the count: every owed copy not taken, where it lives", () => {
     });
   });
 
-  it("in a page that let go of its copy while the copy stays on disk: counted in the page, and not again at rest", async () => {
+  it("in a page that let go of its copy while the copy stays on disk: counted at rest, where it stays, and not again in the page", async () => {
     await withPersistentStorage(async () => {
       const g = await rig(true);
       await owedCopy(g, false);
       await browserClosesTheCopy(g);
-      expect(await copiesOwedAtEnd(BOB, g.bob.store)).toEqual({ atRest: 0, inPage: 1 });
+      expect(await copiesOwedAtEnd(BOB, g.bob.store)).toEqual({ atRest: 1, inPage: 0 });
     });
   });
 
@@ -226,14 +226,14 @@ describe("the server's end with the copy kept (App endByServer): both kinds are 
     });
   });
 
-  it("a copy only in the page goes with the session, though this browser's copy stays", async () => {
+  it("a page that let go of its copy while the copy stays on disk: the owed copy stays with this browser's copy and is sent at the next sign-in", async () => {
     await withPersistentStorage(async () => {
       const g = await rig(true);
       await owedCopy(g, false);
       await browserClosesTheCopy(g);
-      const owed = IN_PAGE;
-      expect(keptChangesLine(await pendingSyncCount(BOB), owed)).toBe(OWED_COPIES_IN_PAGE_ONE);
-      expect(keptChangesLine(1, owed)).toBe(`${KEPT_CHANGES_ONE} ${OWED_COPIES_IN_PAGE_ONE}`);
+      const owed = AT_REST;
+      expect(keptChangesLine(await pendingSyncCount(BOB), owed)).toBe(OWED_COPIES_AT_REST_STAY_ONE);
+      expect(keptChangesLine(1, owed)).toBe(`${KEPT_CHANGES_ONE} ${OWED_COPIES_AT_REST_STAY_ONE}`);
       expect(await copiesOwedAtEnd(BOB, g.bob.store), "what App's endByServer counts here").toEqual(owed);
     });
   });

@@ -116,6 +116,11 @@ internal object EngineHeldStore {
      * was written to a store that lasts, or there was nothing to write; false when the copy's held copies could not be
      * read (what they hold cannot be told, so nothing may go), when the store could not be written, or when the platform
      * handed one in memory only (it would go with the process): the copy then stays as it is.
+     *
+     * The replaced flagged rows the copy keeps of every carried vault ([VaultCache.itemsReplacedFlagged]) are read with the
+     * records and written to the store before them: a put parked in a record comes back to a queue with the row it was made
+     * over beside it, so the settle judges it before it is sent. A stop part way leaves rows with no record (a settle drops
+     * a row no put waits over), never a record without its rows.
      */
     fun carry(app: EngineAppApi, origin: String, userId: String, copy: VaultCache): Boolean {
         val read = runCatching {
@@ -125,10 +130,13 @@ internal object EngineHeldStore {
         }.getOrNull() ?: return false
         val (held, withheld, parkedOnly) = read
         if (held.isEmpty() && withheld.isEmpty()) return true
+        val carried = held.mapTo(HashSet()) { (h, _) -> h.vault.vaultId }.also { ids -> withheld.mapTo(ids) { it.vault.vaultId } }
+        val rows = runCatching { copy.itemsReplacedFlagged().filter { it.vaultId in carried } }.getOrNull() ?: return false
         return runCatching {
             using(app, origin, userId, make = true) { store ->
                 // Written only where it lasts: a store in memory is no keep, and the copy must not go for it.
                 if (!store.durable) return@using false
+                for (row in rows) store.setItemReplacedFlagged(row.itemId, row)
                 for ((h, states) in held) {
                     val id = h.vault.vaultId
                     store.putHeld(h)
@@ -165,6 +173,10 @@ internal object EngineHeldStore {
      * no record beside it, which nothing reads as one (a new holding resets both), and the store, deleted only after every
      * write, is taken back again at the next opening.
      *
+     * The replaced flagged rows the store keeps ([VaultCache.itemsReplacedFlagged]) are written into the copy first, in
+     * the same write and beside the copy's own rows, under their own revisions ([VaultCache.setItemReplacedFlagged]): a
+     * put a record parks comes back with the row it was made over, so the copy's settle judges it before it is sent.
+     *
      * Only into a copy that lasts: a platform may hand the copy in memory although the opening was meant to be at rest (the
      * computer's "Keep me signed in" read again as off, or unreadable, between the engine's read and the file's opening).
      * Taken back there, the held copies and their parked changes would go with the process once the store is deleted, so
@@ -178,6 +190,7 @@ internal object EngineHeldStore {
                 val live = copy.vaults().mapTo(HashSet()) { it.vaultId }
                 val records = store.heldVaults()
                 copy.atomically {
+                    for (row in store.itemsReplacedFlagged()) copy.setItemReplacedFlagged(row.itemId, row)
                     for (h in records) takeBackOne(store, copy, h, h.vault.vaultId in live)
                 }
             }
@@ -272,7 +285,9 @@ internal object EngineHeldStore {
 /**
  * [EngineHeldStore.over]: the live vaults in [live] (memory), the holding area in the account's held store at rest, opened
  * once something is kept there. A vault the server stops serving that the opening keeps in place, taken away, is written to
- * the held store at once as a held copy; it shows as held only while it is not kept in place taken away.
+ * the held store at once as a held copy; it shows as held only while it is not kept in place taken away. The replaced
+ * flagged rows go with the held copies whose parked puts were made over them: kept in the held store beside a record of
+ * their vault, read from both ([itemsReplacedFlagged]).
  */
 internal class HeldBackedCache(
     private val app: EngineAppApi,
@@ -305,10 +320,16 @@ internal class HeldBackedCache(
      * A held copy made from a vault this opening holds (a departure moves it to the holding area) is a new holding: a
      * withheld mark and a mark to open again of an earlier one go. Any other write rewrites the held copy kept (a change
      * parked with it, a carry across a lock): its marks stay, so it still opens once a rule allows a copy again.
+     *
+     * The replaced flagged rows [live] keeps of the vault are written to the store first ([keepRowsOf]), then the record:
+     * a put parked with the record is judged against the row it was made over wherever the record is read, across a
+     * process end too, and a stop between the two leaves rows with no record (a settle drops a row no put waits over),
+     * never a record without its rows.
      */
     override fun putHeld(held: HeldVaultRecord) {
         val s = store(make = true) ?: return live.putHeld(held)
         val id = held.vault.vaultId
+        keepRowsOf(s, id)
         s.putHeld(held)
         if (live.vaults().any { it.vaultId == id }) {
             s.setClientState(EngineHeldStore.WITHHELD_PREFIX + id, null)
@@ -339,6 +360,64 @@ internal class HeldBackedCache(
         s.setClientState(EngineHeldStore.REOPENS_PREFIX + vaultId, null)
     }
 
+    /**
+     * [VaultCache.dropParked] on the held store's record of [vaultId], shown or kept in place (taken away), written as the
+     * store keeps it, its marks unchanged: a change taken out of the queue for good leaves the snapshot of a vault taken
+     * away too, so that snapshot never puts it back in the queue after a process end.
+     */
+    override fun dropParked(vaultId: String, mutationIds: Set<String>) {
+        val s = store(make = false) ?: return live.dropParked(vaultId, mutationIds)
+        s.dropParked(vaultId, mutationIds)
+    }
+
+    /**
+     * [VaultCache.dropInPlaceItem] on the held store's record of [vaultId], only while the vault is kept in place, taken
+     * away ([inPlace]): [itemId] leaves the record's items, written through the store's own putHeld as [dropParked] writes,
+     * so no withheld or reopens mark changes. The record is rewritten only when it holds the item, and nothing else in it
+     * changes. A retake keeps the record's items while the vault has no row left live ([EngineHeldStore.withheldRecord]),
+     * so a deleted item left there would be put back by the reinstate after a process end, still flagged, and a clear made
+     * from that row would undo the deletion. The parked list is not touched: a person's parked put of the item stays
+     * parked, goes back in the queue when the vault is put back, and goes as on the live road. A shown record is never
+     * touched, and with no held store there is no record in place.
+     */
+    override fun dropInPlaceItem(vaultId: String, itemId: String) {
+        if (!inPlace(vaultId)) return
+        val s = store(make = false) ?: return
+        val h = s.getHeld(vaultId) ?: return
+        val items = h.items.filter { it.itemId != itemId }
+        if (items.size != h.items.size) s.putHeld(h.copy(items = items))
+    }
+
+    /**
+     * The replaced flagged rows ([VaultCache.itemsReplacedFlagged]) of [live] and of the held store, each key
+     * ([VaultCache.replacedFlaggedKey]) once, [live]'s first. A row travels with the puts parked over it, so the settle,
+     * the hold of a put made over a kept row and a carry read it wherever the record that parks those puts is kept.
+     */
+    override fun itemsReplacedFlagged(): List<WireItem> {
+        val s = store(make = false) ?: return live.itemsReplacedFlagged()
+        return (live.itemsReplacedFlagged() + s.itemsReplacedFlagged()).distinctBy { VaultCache.replacedFlaggedKey(it.itemId, it.rev) }
+    }
+
+    /**
+     * A replaced flagged row is written to the held store where the store keeps a record of the row's vault, shown or kept
+     * in place (taken away), so it lasts as long as the puts parked there; to [live] otherwise.
+     */
+    override fun setItemReplacedFlagged(itemId: String, wire: WireItem) {
+        val s = store(make = false)
+        if (s != null && s.getHeld(wire.vaultId) != null) s.setItemReplacedFlagged(itemId, wire) else live.setItemReplacedFlagged(itemId, wire)
+    }
+
+    /** A replaced flagged row leaves [live] and the held store alike. */
+    override fun dropItemReplacedFlagged(itemId: String, rev: Long) {
+        live.dropItemReplacedFlagged(itemId, rev)
+        store(make = false)?.dropItemReplacedFlagged(itemId, rev)
+    }
+
+    /** Copy the replaced flagged rows [live] keeps of [vaultId] into the held store [s], each under its own revision. */
+    private fun keepRowsOf(s: VaultCache, vaultId: String) {
+        for (row in live.itemsReplacedFlagged()) if (row.vaultId == vaultId) s.setItemReplacedFlagged(row.itemId, row)
+    }
+
     private fun held(key: String): Boolean = key.startsWith(HELD_PREFIX)
 
     override fun clientState(key: String): String? = if (held(key)) store(make = false)?.clientState(key) else live.clientState(key)
@@ -361,11 +440,16 @@ internal class HeldBackedCache(
      * kept only for changes parked for items the server deleted ([ItemStore.HELD_PARKED_ONLY_PREFIX]) before the vault
      * was taken away keeps those changes when it is served again: they exist nowhere else, so they stay parked and
      * counted, and the record is again kept only for them.
+     *
+     * Taken away, the replaced flagged rows [live] keeps of the vault are written to the store before the record
+     * ([keepRowsOf]), as [putHeld] writes them: the puts the record snapshots from the queue come back after a process end
+     * with the rows they were made over.
      */
     private fun withheld(vaultId: String, on: Boolean) {
         if (on) {
             if (live.vaults().none { it.vaultId == vaultId && it.type != "personal" }) return
             val s = store(make = true) ?: return
+            keepRowsOf(s, vaultId)
             s.putHeld(EngineHeldStore.withheldRecord(live, vaultId, app.engine.clock(), s.getHeld(vaultId)))
             s.setClientState(EngineHeldStore.WITHHELD_PREFIX + vaultId, "1")
         } else {

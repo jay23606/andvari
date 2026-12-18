@@ -441,7 +441,7 @@ class ItemCounterHeldCopyOwnVersionTest {
      * attempt sends its copy, the put is refused, and it is counted as a change not sent and said given up for the policy,
      * under the item's name, as the other item's waiting copy is. Never "may have arrived": each put of the attempt had a
      * refusal for an answer. Nothing is said of it as landed. The scene: the sync after the second lie was stopped (a
-     * cancel) at the first copy's put, the other item's, before the edit's copy was made.
+     * cancel) at the first copy's put, which in the kept order is the edit's, its job made and kept.
      *
      * RED TODAY: the copies that wait are read by the id the item and the flagged rev give, and version 5's landing under
      * that id counts for the edit (ItemEngine heldCopiesWaiting): only the other item's copy is counted. "Before the

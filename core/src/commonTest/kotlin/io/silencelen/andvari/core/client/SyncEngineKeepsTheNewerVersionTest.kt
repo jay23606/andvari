@@ -33,7 +33,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -246,7 +245,8 @@ class SyncEngineKeepsTheNewerVersionTest {
         runCatching { d.engine.sync() }
         val copy = bed.copiesOf(x).single()
         assertEquals(passwordAt(5), d.account.decryptItem(copy).login?.password, "the refused copy waited, and lands after the restart with the newer version")
-        assertNull(d.cache.itemCopySource(x), "its source goes once it landed")
+        assertTrue(d.cache.envelopes().single { it.itemId == x }.conflict, "rig: the flag's clear is not taken: a put over the flagged row waits for the item's archived versions, which this server does not serve")
+        assertEquals(5L, d.cache.itemCopySource(x)?.let { bed.counterOf(it) }, "once it landed, its source stays while the item's flag is held here, said by its landing: it goes with the flag's clear")
         assertEquals(listOf(Told(bed.v, OLDER_WON, 1, null)), d.told(), "said once it landed")
     }
 

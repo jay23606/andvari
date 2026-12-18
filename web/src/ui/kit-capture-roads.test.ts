@@ -943,9 +943,12 @@ function allSites(files: [string, string][], list: Outside[]): { sites: string[]
 }
 
 describe("web/src outside App.tsx: a step sits only where the list says why", () => {
+  // Every main source of web/src read and parsed in one body: 2.7 s alone, 37 s in a whole web run on a busy machine.
+  // The body never yields, so vitest checks this limit only once it has ended (a run that passed but ended late fails
+  // on it, as the typed guard's below); the limit is set well above the slowest seen.
   it("every step's site is listed, and every listed site still has a step", () => {
     expect(allSites(mainSources(SRC), OUTSIDE).sites).toEqual(OUTSIDE.map((o) => o.at).sort());
-  });
+  }, 300_000);
 
   it("App's own calls of the listed helpers end the captures first too", () => {
     const { names } = allSites(mainSources(SRC), OUTSIDE);

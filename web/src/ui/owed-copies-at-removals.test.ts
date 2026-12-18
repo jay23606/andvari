@@ -223,12 +223,12 @@ describe("an owed copy is no change: the counts that say changes leave it out, a
     expect(await g.bob.store.copiesOwedOnlyInPage(), "the copy, counted apart").toBe(1);
   });
 
-  it("in a page that let go of its copy while the copy stays on disk: the same", async () => {
+  it("in a page that let go of its copy while the copy stays on disk: not one of its changes not sent, and not counted in the page, since it stays with the copy", async () => {
     const g = await rig(true);
     await owedCopy(g);
     await browserClosesTheCopy(g);
     expect(await g.bob.store.unsentChangeCount(), "changes not sent").toBe(0);
-    expect(await g.bob.store.copiesOwedOnlyInPage(), "the copy, counted apart").toBe(1);
+    expect(await g.bob.store.copiesOwedOnlyInPage(), "the copy, not counted in the page").toBe(0);
   });
 });
 

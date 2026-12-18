@@ -1360,16 +1360,17 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         noteHeld(from, userId)
     }
 
-    /** What waits in the cache file of [userId] at [origin], read with no vault over it; null where it cannot be read, or the copy is stopped. */
+    /**
+     * What waits in the cache file of [userId] at [origin], read with no vault over it, its replaced flagged rows with it
+     * ([QueuedCarry.of]); null where it cannot be read, or the copy is stopped.
+     */
     private fun leftQueue(files: VaultCacheFiles, origin: String, userId: String): QueuedCarry? = runCatching {
         val cache = files.open(EngineVault.cacheName(this, origin, userId), userId)
         try {
             if (cache.clientState(io.silencelen.andvari.core.client.items.ItemStore.RESTORED_STOP) != null) {
                 null
             } else {
-                val held = cache.heldVaults()
-                val deleted = held.associate { h -> h.vault.vaultId to cache.clientState(io.silencelen.andvari.core.client.items.ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId) }
-                QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), held, deleted)
+                QueuedCarry.of(origin, userId, cache)
             }
         } finally {
             cache.close()
@@ -1412,12 +1413,15 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                     }
                 }
                 val heldLeft = q.held.filter { (LEFT_HELD + it.vault.vaultId).let { id -> id !in taken && !tookAlready(id) } }
+                // Every replaced flagged row of the old copy comes along, so that each put taken is settled against the
+                // row it was made over; a row this opening keeps already is kept again under the same key.
                 val carry = QueuedCarry(
                     v.origin, u,
                     q.pending.filter { it.mutationId !in taken && !tookAlready(it.mutationId) },
                     q.staged.filter { it.mutationId !in taken && !tookAlready(it.mutationId) },
                     heldLeft,
                     q.heldDeleted.filterKeys { id -> heldLeft.any { it.vault.vaultId == id } },
+                    q.replacedFlagged,
                 )
                 if (carry.pending.isNotEmpty() || carry.staged.isNotEmpty() || carry.held.isNotEmpty()) {
                     v.takeCarry(carry)
@@ -1510,7 +1514,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                     }
                 }
             }
-            val rest = QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), cache.heldVaults())
+            val rest = QueuedCarry.of(origin, userId, cache)
             if (unsentOf(rest) == 0) engine.state.set(leftKey(origin, userId), null)
         } finally {
             cache.close()
@@ -1601,12 +1605,13 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         waitingAcrossLock = mine
     }
 
-    /** The same waiting changes, kept for the same account at [origin]. */
-    private fun QueuedCarry.at(origin: String): QueuedCarry = QueuedCarry(origin, userId, pending, staged, held, heldDeleted)
+    /** The same waiting changes, with the same replaced flagged rows, kept for the same account at [origin]. */
+    private fun QueuedCarry.at(origin: String): QueuedCarry = QueuedCarry(origin, userId, pending, staged, held, heldDeleted, replacedFlagged)
 
     /**
      * [first] and then [then], of the same account at the same address, as one: a change or a held vault already in
-     * [first] is not added again. Either one alone where the other is null.
+     * [first] is not added again, and a replaced flagged row of [then] is added unless [first] carries that item's row
+     * at the same revision. Either one alone where the other is null.
      */
     private fun joined(first: QueuedCarry?, then: QueuedCarry?): QueuedCarry? {
         if (first == null) return then
@@ -1614,12 +1619,14 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         val ids = (first.pending + first.staged).mapTo(HashSet()) { it.mutationId }
         val heldIds = first.held.mapTo(HashSet()) { it.vault.vaultId }
         val held = then.held.filter { it.vault.vaultId !in heldIds }
+        val rows = first.replacedFlagged.mapTo(HashSet()) { it.itemId to it.rev }
         return QueuedCarry(
             first.origin, first.userId,
             first.pending + then.pending.filter { it.mutationId !in ids },
             first.staged + then.staged.filter { it.mutationId !in ids },
             first.held + held,
             first.heldDeleted + then.heldDeleted.filterKeys { id -> held.any { it.vault.vaultId == id } },
+            first.replacedFlagged + then.replacedFlagged.filter { (it.itemId to it.rev) !in rows },
         )
     }
 

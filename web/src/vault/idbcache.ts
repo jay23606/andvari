@@ -106,9 +106,11 @@ const KV_LOG_RECORD = "logRecord:";
  * `item.copysource.`: an envelope held here that a conflict copy is owed from, one row for each such version, keyed by
  * the id of that copy's mark ({@link copyPutKey}) in place of the item's id; `item.unjudged.`: a live row served that
  * did not open while an envelope held here does, parked and judged when the vault reads again.
+ * `item.markseen.`: the revision of a flagged row met here whose text was already the newest version kept,
+ * "<vaultId>|<rev>", waiting for a later pull's clear.
  */
-export type ItemCounterPrefix = "itemV:" | "item.aside." | "item.keptdeleted." | "item.copysource." | "item.unjudged.";
-const ITEM_COUNTER_PREFIXES: readonly ItemCounterPrefix[] = ["itemV:", "item.aside.", "item.keptdeleted.", "item.copysource.", "item.unjudged."];
+export type ItemCounterPrefix = "itemV:" | "item.aside." | "item.keptdeleted." | "item.copysource." | "item.unjudged." | "item.markseen.";
+const ITEM_COUNTER_PREFIXES: readonly ItemCounterPrefix[] = ["itemV:", "item.aside.", "item.keptdeleted.", "item.copysource.", "item.unjudged.", "item.markseen."];
 
 /**
  * The key, in the `kv` store, of a row of the per-item counter's state under [prefix]: [key] is the item's id, or for a
@@ -124,9 +126,10 @@ const COPY_PUT_PREFIX = "item.copyput.";
  * names that version of that item): at rest before the copy's put leaves. Its state is "put" until this browser's own
  * answer says the server kept that put and the line that an older version won is said, then "said", which it stays, so
  * that the copy is never put again and its line never said twice, from another tab or after a reload. Like the
- * counter's rows it survives the enumerated clear and dies with wipe(). A page that lets go of the copy reads the marks
- * of the copies it owes into its memory with their sources, and the marks stay; where the copy stays, each one not taken
- * yet is closed there as a taken one is, since that page alone acts on it now ({@link VaultCache.moveCopyRecords}).
+ * counter's rows it survives the enumerated clear and dies with wipe(). A page that lets go of a copy that stays on disk
+ * leaves every mark there as it is, with its source, and only waits for them: the copy's next opening acts on them.
+ * A page that lets go of a copy being deleted, or sealed for its removal, reads the marks of the copies it owes
+ * into its memory with their sources ({@link VaultCache.moveCopyRecords}); that read changes nothing at rest.
  */
 export const copyPutKey = (markId: string): string => `${COPY_PUT_PREFIX}${markId}`;
 
@@ -167,13 +170,12 @@ export function copyPutMarkOf(value: unknown): CopyPutMark | null {
 }
 
 /**
- * What {@link VaultCache.moveCopyRecords} did: "moved", with the marks it read (by mark id, as they were read) and
- * whether it took the sources out of the copy and closed there the marks not taken yet ([removed]); "closed", where the
- * connection was closed already, so that nothing was read; "failed", where its transaction did not commit, so that
- * nothing was moved.
+ * What {@link VaultCache.moveCopyRecords} did: "moved", with the marks it read (by mark id, as they were read); "closed",
+ * where the connection was closed already, so that nothing was read; "failed", where its transaction did not commit, so
+ * that nothing was moved. Every source and every mark stays at rest as it was in each case.
  */
 export type CopyRecordsMoved =
-  | { readonly kind: "moved"; readonly marks: ReadonlyMap<string, CopyPutMark>; readonly removed: boolean }
+  | { readonly kind: "moved"; readonly marks: ReadonlyMap<string, CopyPutMark> }
   | { readonly kind: "closed" }
   | { readonly kind: "failed" };
 
@@ -316,6 +318,13 @@ export interface QueuedPreEdit {
   /** For op "put": the optimistic (rev, updatedAt) pair that gates the revert. */
   optimisticRev: number;
   optimisticUpdatedAt: number;
+  /**
+   * Set only on a delete the sync sent again on its own, after its clear landed over a deletion and brought the item
+   * back: the revision that clear brought the item back at (a number, no content). Read back at a restart, so a refusal
+   * of that delete is still said as the item brought back, never as a refused delete. Absent on every other row, and on
+   * rows written before it: a delete a person made, as before.
+   */
+  syncOwnRev?: number;
 }
 
 /**
@@ -525,17 +534,14 @@ export interface VaultCache {
   copyPutMarks(): Promise<Map<string, CopyPutMark>>;
   /**
    * The records of the conflict copies a page owes from the versions it holds, named by the ids of their marks
-   * ([markIds]: each version's copy source, and its copy's mark, {@link copyPutKey}) moved out of this copy as the page
-   * lets go of it, in one transaction made at the call, so that a close made just after lets it finish: the marks are
-   * read and, where the copy stays after the page lets go of it ([stays]), the sources are taken out of it in that same
-   * transaction, so that no page loaded over it later owes those copies. The marks stay, and in that same transaction
-   * each one not taken yet is closed there as a taken one is: the page holds it now with its source, and alone sends that
-   * copy again, under the mark's ids, and says its line; a page that still uses the copy, or is loaded over it later,
-   * finds the mark taken and sends and says nothing of that copy. The marks are answered as they were read. A copy that
-   * goes, or one sealed for its removal (it takes no write, and is removed before it is opened again), is only read.
-   * Answers what it did once that transaction has ended ({@link CopyRecordsMoved}). Never throws.
+   * ([markIds]: each version's copy source, and its copy's mark, {@link copyPutKey}) read out of this copy as the page
+   * lets go of a copy that is being deleted, or is sealed for its removal, in one transaction made at the call, so that a
+   * close made just after lets it finish. It only reads: every source and every mark stays at rest as it is. The marks
+   * are answered as they were read. A copy that stays on disk is not moved at all: it keeps every source, owed or given
+   * up, with its mark unchanged, and its next opening acts on them. Answers what it did once that transaction has ended
+   * ({@link CopyRecordsMoved}). Never throws.
    */
-  moveCopyRecords(markIds: ReadonlySet<string>, stays: boolean): Promise<CopyRecordsMoved>;
+  moveCopyRecords(markIds: ReadonlySet<string>): Promise<CopyRecordsMoved>;
 
   /** Cached server accountKeys payload (§A row 6) — the offline-unlock input.
    *  Returned RAW: the C3 read-time `assertServerKdfParams` gate belongs to
@@ -1712,8 +1718,9 @@ export class IdbVaultCache implements VaultCache {
     // later calls into caught no-ops. CR-01: also notify the live store (onClosed)
     // so it demotes off this now-dead handle instead of letting durable=true linger
     // and black-hole the next save()/remove().
-    // The store is told first, while this connection is still open: what it moves out of the copy as it lets go goes in
-    // a transaction it makes then, which the close below lets finish before the deletion or the newer version goes on.
+    // The store is told first, while this connection is still open: from a copy being deleted it reads what it carries
+    // out in a transaction it makes then, which the close below lets finish before the deletion goes on. A copy that
+    // stays (a newer version opening it) is not read: what it holds stays in it as it is.
     this.db.onversionchange = (e: IDBVersionChangeEvent) => {
       try {
         this.onClosed?.(e.newVersion === null ? "deleting" : "upgrading");
@@ -2229,23 +2236,20 @@ export class IdbVaultCache implements VaultCache {
     });
   }
 
-  moveCopyRecords(markIds: ReadonlySet<string>, stays: boolean): Promise<CopyRecordsMoved> {
+  moveCopyRecords(markIds: ReadonlySet<string>): Promise<CopyRecordsMoved> {
     if (this.closed) return Promise.resolve({ kind: "closed" });
-    // A copy that goes is only read: what it holds goes with it. So is a copy sealed for its removal, which takes no
-    // write and is removed before it is opened again.
-    const removing = stays && !copySealed(this.userId);
     let tx: IDBTransaction;
     try {
-      // Made now, at the call: a close that follows lets it finish.
-      tx = this.db.transaction([STORE_KV], removing ? "readwrite" : "readonly");
+      // Made now, at the call: a close that follows lets it finish. It only reads.
+      tx = this.db.transaction([STORE_KV], "readonly");
     } catch {
       return Promise.resolve({ kind: this.closed ? "closed" : "failed" });
     }
-    return this.moveIn(tx, markIds, removing);
+    return this.moveIn(tx, markIds);
   }
 
   /** {@link moveCopyRecords}'s work in [tx], the transaction its call made. */
-  private async moveIn(tx: IDBTransaction, markIds: ReadonlySet<string>, removing: boolean): Promise<CopyRecordsMoved> {
+  private async moveIn(tx: IDBTransaction, markIds: ReadonlySet<string>): Promise<CopyRecordsMoved> {
     try {
       const kv = tx.objectStore(STORE_KV);
       const marks = new Map<string, CopyPutMark>();
@@ -2256,17 +2260,12 @@ export class IdbVaultCache implements VaultCache {
         if (mark === null || !markIds.has(markId)) continue;
         marks.set(markId, mark);
       }
-      // The sources go, and the marks stay, each one not taken yet closed here as a taken one is: the page that moves it
-      // holds it now with its source, and alone sends that copy again and says its line. A page that still uses the copy,
-      // or is loaded over it later, finds the mark taken: it sends nothing of that copy and says nothing.
-      if (removing) {
-        for (const markId of markIds) kv.delete(itemCounterRowKey("item.copysource.", markId));
-        for (const [markId, mark] of marks) {
-          if (mark.state === "put") kv.put({ key: copyPutKey(markId), value: { ...mark, state: "said" } satisfies CopyPutMark } satisfies KvRow);
-        }
-      }
+      // Nothing is deleted or rewritten here: every source and every mark stays at rest as it is. Only a copy being
+      // deleted, or sealed for its removal, is read like this, and it takes what it holds with it. A copy that stays on
+      // disk is never moved: the page that lets go of it only waits for those records, and the copy's next opening
+      // makes each owed copy once, says its line once, and keeps each given-up version at rest.
       await txDone(tx);
-      return { kind: "moved", marks, removed: removing };
+      return { kind: "moved", marks };
     } catch {
       try {
         tx.abort();
@@ -2708,8 +2707,8 @@ export class NullCache implements VaultCache {
     return new Map(); // nothing is kept at rest here
   }
 
-  async moveCopyRecords(_markIds: ReadonlySet<string>, _stays: boolean): Promise<CopyRecordsMoved> {
-    return { kind: "moved", marks: new Map(), removed: false }; // nothing is kept at rest here
+  async moveCopyRecords(_markIds: ReadonlySet<string>): Promise<CopyRecordsMoved> {
+    return { kind: "moved", marks: new Map() }; // nothing is kept at rest here
   }
 
   async accountKeys(): Promise<AccountKeys | null> {

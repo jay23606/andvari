@@ -498,7 +498,7 @@ private suspend fun serveWebFile(call: ApplicationCall, root: File, head: Boolea
     call.response.headers.append(HttpHeaders.CacheControl, if (hashedAsset) STATIC_CACHE_IMMUTABLE else STATIC_CACHE_REVALIDATE, false)
     call.response.headers.append(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'",
         false,
     )
     send(LocalFileContent(target))

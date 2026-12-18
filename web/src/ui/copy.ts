@@ -2163,6 +2163,23 @@ export const ITEM_BROUGHT_BACK = "Your change to “{0}” in “{1}” brought 
 export const ITEM_BROUGHT_BACK_UNNAMED = "One of your changes in “{0}” brought back an item that had been deleted elsewhere. It's back with your change, and no copy was made.";
 /** PLACEHOLDER: the same for several items of one vault. {0} how many, {1} the vault's name. */
 export const ITEM_BROUGHT_BACK_MANY = "{0} of your changes in “{1}” brought back items that had been deleted elsewhere. They're back with your changes, and no copies were made.";
+// A delete made in this browser that the server refused, as the item had been changed elsewhere first (notice kind
+// `item-delete-refused`): approved wording, byte for byte as core's HouseholdCopy holds each form under the same name.
+// {0}: the item's name, the vault's name, or the count; where a form names a vault after an item's name or a count, {1}
+// is the vault's name. The forms without a vault are for a vault whose name is blank. noticeBody picks one as core's
+// itemDeleteRefusedNotice does.
+/** One item, named, in the vault {1}. */
+export const ITEM_DELETE_REFUSED_ONE = "“{0}” in “{1}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone.";
+/** One item whose name is not known, in the vault {0}. */
+export const ITEM_DELETE_REFUSED_UNNAMED = "An item in “{0}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone.";
+/** {0} items in the vault {1}. */
+export const ITEM_DELETE_REFUSED_MANY = "{0} items in “{1}” weren't deleted: they had been changed elsewhere. They're back with those changes. Delete them again if you still want them gone.";
+/** One item, named, in a vault with no name to show. */
+export const ITEM_DELETE_REFUSED_ONE_NO_VAULT_NAME = "“{0}” wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone.";
+/** One item whose name is not known, in a vault with no name to show. */
+export const ITEM_DELETE_REFUSED_UNNAMED_NO_VAULT_NAME = "An item wasn't deleted: it had been changed elsewhere. It's back with that change. Delete it again if you still want it gone.";
+/** {0} items in a vault with no name to show. */
+export const ITEM_DELETE_REFUSED_MANY_NO_VAULT_NAME = "{0} items weren't deleted: they had been changed elsewhere. They're back with those changes. Delete them again if you still want them gone.";
 /**
  * Approved wording: after a restore from the trash that left out the one file the item named (the server no longer held
  * it: an item deleted on an older server lost its files at the delete). {0} the item's name.

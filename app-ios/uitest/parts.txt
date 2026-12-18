@@ -4,6 +4,9 @@
 # One line per class, sorted by class name: the part (1, 2 or 3), a space, and the class, named as its
 # file app-ios/AndvariUITests/Tests/<Class>.swift. A class not named here runs in part 3. A line of any
 # other shape, or one that names a class with no such file, stops every part before its tests run.
+# Part 0 is none of the three. A class drawn over the made-up demo vault, which only the debug Kotlin
+# framework hands out while the parts link the release one, gets 0: the pictures job then runs it,
+# after the pages shown as sheets, in every run that names no tests.
 2 N1AppFlowTests
 3 N2QuickUnlockTests
 3 N3HealthAndDeletionTests
@@ -17,3 +20,4 @@
 3 N9cSavePromptTests
 2 N9dSaveUndoTests
 1 N9ePasskeyLookTests
+0 N9iKeptStandInTests

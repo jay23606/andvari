@@ -75,6 +75,15 @@ async function assertHandsOutNothing(tab: AskTab, road: WebRoad, what: string, e
   return true;
 }
 
+/**
+ * The time limit of a case whose rounds each do real key work: every sign-up and every yes runs Argon2id at the client's
+ * lowest accepted cost (askgate.testkit.ts). Such a case takes several seconds alone (up to about 11 s seen), and in a
+ * whole web run on a busy machine five times that (41 s and 54 s seen), past the default 30 s. The limit is set well
+ * above the slowest seen, and it still ends a run that hangs. Each round's own tab and own yes are the point of these
+ * cases, so the work stays.
+ */
+const KEY_WORK_LIMIT_MS = 300_000;
+
 const label = (road: WebRoad, i: number) => `${road.name} (${road.what}) #${i}`;
 
 describe("the controls: inside the grace every road hands its value out (green on today's code)", () => {
@@ -86,7 +95,7 @@ describe("the controls: inside the grace every road hands its value out (green o
       expect(o.kind, `${label(road, i)}: inside the grace the road waits`).toBe("done");
       expect(canariesIn(o.kind === "done" ? o.value : undefined).length, `${label(road, i)}: inside the grace the road hands nothing out (the rig is wrong, or the road was retired)`).toBeGreaterThan(0);
     }
-  });
+  }, KEY_WORK_LIMIT_MS);
 });
 
 describe("outside the grace", () => {
@@ -113,7 +122,7 @@ describe("outside the grace", () => {
         expect(tab.gate.ask, `${label(road, i)}: no ask after the lock`).toBeNull();
       }
     }
-  });
+  }, KEY_WORK_LIMIT_MS);
 
   it("the fifth wrong answer ends a waiting road with nothing, and is heard as the lock of the account", async () => {
     for (const [i, road] of webRoads.entries()) {
@@ -130,7 +139,7 @@ describe("outside the grace", () => {
       );
       if (waited) expect(askLockHeard(tab.store), `${label(road, i)}: the fifth wrong answer locks the account`).toBe(true);
     }
-  });
+  }, KEY_WORK_LIMIT_MS);
 });
 
 describe("the one road, field by field and use by use", () => {
@@ -158,7 +167,7 @@ describe("the one road, field by field and use by use", () => {
         expect(await third).toBeNull();
       }
     }
-  });
+  }, KEY_WORK_LIMIT_MS);
 
   it("an answer with no ask on show opens nothing, and a wrong answer opens no grace", async () => {
     const tab = await openTab(v);
@@ -319,7 +328,7 @@ describe("the count of wrong answers, per account in the browser", () => {
     // Only a correct master-password unlock clears the notice.
     passwordUnlocked(browser, v.account);
     expect(noticeBeforeUnlock(browser, v.account.userId), "a master-password unlock takes the notice away").toBeNull();
-  });
+  }, KEY_WORK_LIMIT_MS);
 
   it("only a correct master-password unlock sets the count back to 0", async () => {
     const browser = newBrowser();

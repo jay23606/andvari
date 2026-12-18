@@ -70,6 +70,7 @@ const DIRECT_READS: Record<string, readonly [number, string]> = {
   materializeOwed: [1, "the per-item counter: the held version a conflict copy is owed from, or whose flag's clear waits on its archived versions (sent through the one sender)"],
   noteTakenChanges: [1, "the per-item counter: the version a taken delete leaves held, for the deleted mark"],
   sealFor: [1, "the per-item counter: a seal goes one above the version held here"],
+  deleteAgainAfterClear: [1, "the delete sent again after the sync's own clear was answered with a deletion: its optimistic drop"],
 };
 
 /** Every public function of the store that only reads, or changes only this browser's own state. */

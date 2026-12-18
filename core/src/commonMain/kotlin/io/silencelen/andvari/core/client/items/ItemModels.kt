@@ -286,7 +286,10 @@ data class ItemNotice(
     val count: Int? = null,
     /** `write-rejected`: the server's reason for the first dropped row. `bad-id`: where the ids came from. */
     val reason: String? = null,
-    /** [ITEM_BROUGHT_BACK] or [WRITE_DENIED] about one item: its name; null for several, or where it is not known. */
+    /**
+     * [ITEM_BROUGHT_BACK], [ITEM_DELETE_REFUSED] or [WRITE_DENIED] about one item: its name; null for several, or where it
+     * is not known.
+     */
     val itemName: String? = null,
     /**
      * [CONFLICT_COPY_FILES_LEFT_OUT]: the names of the files left out because the server no longer holds them (`403
@@ -323,6 +326,15 @@ data class ItemNotice(
          * deletion, spec 03 §5): one notice per vault, [count] of them, and no copy was made.
          */
         const val ITEM_BROUGHT_BACK = "item-brought-back"
+
+        /**
+         * Deletes of this device the server refused because the item had been changed elsewhere first (spec 03 section
+         * 5: a delete at a stale base is not applied, and the server keeps the item as it stands): one notice per vault,
+         * [count] of them, [itemName] where it counts one. The item stays live as it stands on the server. Never said for
+         * a delete beaten only by a write of the same content (a sync's own clean-up): that delete is sent again. The sync
+         * engine's notice carries the same kind, its count in `parkedCount`.
+         */
+        const val ITEM_DELETE_REFUSED = "item-delete-refused"
 
         /** Queue rows the server could never apply were dropped (spec 03 §5 `rejected`, and a refused batch bisected to a row). */
         const val WRITE_REJECTED = "write-rejected"

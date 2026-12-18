@@ -260,14 +260,10 @@ internal class EngineVault private constructor(
     val pushInFlight: Boolean get() = answered.pushInFlight || items.outbound() != null
 
     /**
-     * What this opening's cache holds to send, for a composition that carries it ([QueuedCarry]). Read while the vault
-     * is open, before [close].
+     * What this opening's cache holds to send, for a composition that carries it, its replaced flagged rows with it
+     * ([QueuedCarry.of]). Read while the vault is open, before [close].
      */
-    fun queued(): QueuedCarry {
-        val held = cache.heldVaults()
-        val deleted = held.associate { h -> h.vault.vaultId to cache.clientState(ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId) }
-        return QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), held, deleted)
-    }
+    fun queued(): QueuedCarry = QueuedCarry.of(origin, userId, cache)
 
     /**
      * Changes parked in the account's held store that [queued] does not see. Under a rule that forbids the copy, a held
@@ -362,9 +358,10 @@ internal class EngineVault private constructor(
     /**
      * This opening in memory took the changes [rows] from its account's own copy at rest ([cacheFor]), which stays until
      * they are sent. Each leaves that copy once the server answered it for good, or answered the later row it was folded
-     * into (dropped with its item: at once), so an opening after an end of the app in between does not take it again;
-     * one the copy still holds then is taken and sent again under its own id, which the server answers from its journal
-     * of ids, taking nothing twice. Once none is left, the copy goes.
+     * into, or at once where it was dropped with nothing in its place (with its item, or, a clear the sync queued on its
+     * own, with the flagged row it was planned over), so an opening after an end of the app in between does not take it
+     * again; one the copy still holds then is taken and sent again under its own id, which the server answers from its
+     * journal of ids, taking nothing twice. Once none is left, the copy goes.
      */
     private fun leaveCopyAsSent(rows: List<String>) {
         val name = cacheName(app, origin, userId)
@@ -976,23 +973,26 @@ internal class EngineVault private constructor(
 
         /**
          * What waits to be sent in the account's own copy at rest [name], read as it is ([VaultCacheFiles.openToCarry]):
-         * its queued changes in order, those the server refused that wait for a decision, and its held vaults with their
-         * parked changes and records of served deletions. Null where that cannot be read: the file does not open as it is,
-         * or it reads as holding nothing while [holds] says it holds changes never sent ([VaultCacheFiles.holdsUnsent]),
-         * as an empty cache handed in its place would.
+         * its queued changes in order, those the server refused that wait for a decision, its held vaults with their
+         * parked changes and records of served deletions, and its replaced flagged rows ([QueuedCarry.of]). Null where
+         * that cannot be read: the file does not open as it is, or it reads as holding nothing while [holds] says it holds
+         * changes never sent ([VaultCacheFiles.holdsUnsent]), as an empty cache handed in its place would.
          */
         internal fun waitingAtRest(files: VaultCacheFiles, origin: String, userId: String, name: String, holds: Boolean?): QueuedCarry? = runCatching {
             val cache = files.openToCarry(name, userId)
             try {
-                val held = cache.heldVaults()
-                val deleted = held.associate { h -> h.vault.vaultId to cache.clientState(ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId) }
-                QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), held, deleted)
+                QueuedCarry.of(origin, userId, cache)
             } finally {
                 cache.close()
             }
         }.getOrNull()?.takeIf { holds != true || it.pending.isNotEmpty() || it.staged.isNotEmpty() || it.held.any { h -> h.parked.isNotEmpty() } }
 
-        /** [carry] without the changes and held vaults [left] holds already (null: all of it). */
+        /**
+         * [carry] without the changes and held vaults [left] holds already (null: all of it). Every replaced flagged row of
+         * [carry] stays, those [left] carries too: where both go into one cache, a row is kept once under its key; where
+         * only this one does (a copy at rest that could not be deleted keeps what waits in it), the row each of its puts was
+         * made over still comes with it.
+         */
         private fun without(carry: QueuedCarry, left: QueuedCarry?): QueuedCarry {
             if (left == null) return carry
             val ids = (left.pending + left.staged).mapTo(HashSet()) { it.mutationId }
@@ -1004,6 +1004,7 @@ internal class EngineVault private constructor(
                 carry.staged.filter { it.mutationId !in ids },
                 held,
                 carry.heldDeleted.filterKeys { id -> held.any { it.vault.vaultId == id } },
+                carry.replacedFlagged,
             )
         }
     }
@@ -1015,6 +1016,10 @@ internal class EngineVault private constructor(
  * the server denied that wait for a pull to decide their fate, and the held vaults with their parked edits, each with
  * the record of the deletions served for its items (spec 02 §10.6), which goes wherever its copy goes. The items, the
  * cursor and the replay records are not carried: the new cache starts from the server.
+ *
+ * The replaced flagged rows ([VaultCache.itemsReplacedFlagged]) go with the queue on every carry, the one a lock of a
+ * copy held in memory keeps included: a put made over one is settled against it in the cache it joins, so a clear the
+ * sync queued on its own over it never goes from its revision.
  */
 internal class QueuedCarry(
     val origin: String,
@@ -1024,7 +1029,31 @@ internal class QueuedCarry(
     val held: List<io.silencelen.andvari.core.client.HeldVaultRecord>,
     /** Each held vault's record of served deletions as its cache kept it, by vault id (null: none). */
     val heldDeleted: Map<String, String?> = emptyMap(),
+    /** The replaced flagged rows the cache kept, as kept (the envelope as held, ciphertext). */
+    val replacedFlagged: List<io.silencelen.andvari.core.model.WireItem> = emptyList(),
 ) {
+    companion object {
+        /**
+         * What [cache] holds to send, read as it lies: its queue in order, the changes the server denied that wait, its
+         * held vaults each with its record of served deletions, and its replaced flagged rows. Every carry built from a
+         * cache is built here, so none leaves the kept rows behind.
+         */
+        fun of(origin: String, userId: String, cache: VaultCache): QueuedCarry {
+            val held = cache.heldVaults()
+            val deleted = held.associate { h -> h.vault.vaultId to cache.clientState(ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId) }
+            return QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), held, deleted, cache.itemsReplacedFlagged())
+        }
+    }
+
+    /**
+     * Into [cache], in one transaction: the queue, the denied changes, the held vaults, and each replaced flagged row kept
+     * beside the rows [cache] keeps, under its own revision, never in place of one ([VaultCache.setItemReplacedFlagged]).
+     * A row carried with no put waiting over it goes at the first settle of [cache]'s engine.
+     *
+     * The rows are written before the held vaults: into a [HeldBackedCache], whose held store is outside the transaction,
+     * a record is written only after the rows of its vault ([HeldBackedCache.putHeld] writes them to the store first), so
+     * a stop part way never leaves a record whose parked puts have no row to be judged against.
+     */
     fun into(cache: VaultCache) {
         cache.atomically {
             for (m in pending) cache.enqueue(m)
@@ -1032,6 +1061,7 @@ internal class QueuedCarry(
                 cache.enqueue(m)
                 cache.markStagedDenied(m.mutationId)
             }
+            for (row in replacedFlagged) cache.setItemReplacedFlagged(row.itemId, row)
             for (h in held) {
                 val key = ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId
                 val prior = cache.getHeld(h.vault.vaultId)

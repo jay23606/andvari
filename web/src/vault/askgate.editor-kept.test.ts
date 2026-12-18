@@ -75,6 +75,13 @@ async function sealedDocs(itemId: string, run: () => Promise<void>): Promise<Ite
   return seen;
 }
 
+/**
+ * The time limit of a case that signs up and reads back through a yes: each runs Argon2id at the client's lowest accepted
+ * cost (askgate.testkit.ts). About 5 s alone, so a whole web run on a busy machine (five times slower seen in
+ * askgate.roads.test.ts) can reach the default 30 s. The limit is set well above that, and it still ends a run that hangs.
+ */
+const KEY_WORK_LIMIT_MS = 300_000;
+
 describe("the editor's kept form on the web vault", () => {
   it("a title-only save of the editor's copy writes every hidden value back byte for byte, asks nothing, opens no grace, and keeps the earlier passwords", async () => {
     const { tab, loginId, vaultId } = await trickyTab();
@@ -107,7 +114,7 @@ describe("the editor's kept form on the web vault", () => {
     }
     // Read back through the one road: the same bytes.
     expect(utf8((await stored(tab, loginId, "password")) ?? "")).toEqual(utf8(TRICKY_PASSWORD));
-  });
+  }, KEY_WORK_LIMIT_MS);
 
   it("a typed password replaces only the password; the other kept fields stay as stored", async () => {
     const { tab, loginId, vaultId } = await trickyTab();

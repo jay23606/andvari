@@ -339,7 +339,7 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         val items: ItemEngine?,
         /**
          * The copies of a newer version the copy held that wait ([ItemEngine.heldCopiesWaiting]), by the source's id (the
-         * id the item and the flagged rev give, as [ItemEngine.HeldRemovalTally] counts them): each runs once in the pass,
+         * mark id of its held version, as [ItemEngine.HeldRemovalTally] counts them): each runs once in the pass,
          * and one the pass does not land is a change not sent, or one that may have arrived where its put got no answer.
          */
         val held: Set<String>,
@@ -958,7 +958,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
 
     /**
      * The copy as it is, before anything is sent: the queue in order, what waits that is not sent (held as refused,
-     * parked with a held vault, kept saves not finished), and whether a part could not be read.
+     * parked with a held vault, kept saves not finished, a put held over a replaced flagged row), and whether a part
+     * could not be read. The replaced flagged rows the copy keeps are settled first, read only (nothing of the copy is
+     * written): with the engine open over the copy, each put made over one is judged as that engine's settle judges it
+     * ([ItemEngine.replacedFlaggedAtAttempt]); with none, every such put is held, as nothing can be opened to tell it
+     * from a clear the sync queued on its own.
      */
     private fun readCopy(origin: String, userId: String): Read {
         val open = app.vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId }
@@ -976,12 +980,21 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         var flagged: Set<String> = emptySet()
         // The copies of a newer version the copy held that wait, as the copy holds their sources and landings.
         var held: Set<String> = emptySet()
+        // The queued puts made over a replaced flagged row the copy keeps (a pull replaced the row while its vault did not
+        // read), as the settle first finds them: the clears of its flag the sync queued on its own, where the row's vault
+        // reads (neither sent nor counted, as a drain would have taken them out), and the puts held (not sent, and counted
+        // as not sent).
+        var ownClears: Set<String> = emptySet()
+        var heldOverKept: Set<String> = emptySet()
         val q: QueuedCarry? = if (v != null && v.keptAtRest) {
             runCatching {
                 v.queued().also {
                     away = EngineHeldStore.takenAway(v.copyForRun()).toSet()
                     flagged = flaggedPuts(v.copyForRun(), it.pending)
                     held = ItemEngine.heldCopiesWaiting(v.copyForRun(), app.crypto)
+                    val settled = v.items.replacedFlaggedAtAttempt(it.pending.map { m -> m.wire() })
+                    ownClears = settled.own
+                    heldOverKept = settled.held
                 }
             }.getOrNull()
         } else {
@@ -992,10 +1005,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                 var cache: VaultCache? = null
                 try {
                     cache = files.open(EngineVault.cacheName(app, origin, userId), userId)
-                    QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), cache.heldVaults()).also {
+                    QueuedCarry.of(origin, userId, cache).also {
                         away = EngineHeldStore.takenAway(cache).toSet()
                         flagged = flaggedPuts(cache, it.pending)
                         held = ItemEngine.heldCopiesWaiting(cache, app.crypto)
+                        heldOverKept = madeOverKept(it.pending, it.replacedFlagged)
                     }
                 } catch (e: Exception) {
                     null
@@ -1011,8 +1025,10 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         // sent, never counted as not sent ([PolicyWipeMarks.Count.parked] counts them beside the held copies).
         val parked = (q?.held.orEmpty().flatMap { it.parked } + (q?.pending.orEmpty() + q?.staged.orEmpty()).filter { it.vaultId in away })
             .map { it.mutationId }.toSet()
-        val rows = pending.filter { it.mutationId !in staged && it.mutationId !in parked }
-        val notSendable = (staged - parked).size
+        // A sync's own clear or a put held over a replaced flagged row never reaches the flagged loop nor the sends: it is
+        // neither sealed again nor sent as it is. Each held one not counted otherwise is one more change not sent.
+        val rows = pending.filter { it.mutationId !in staged && it.mutationId !in parked && it.mutationId !in ownClears && it.mutationId !in heldOverKept }
+        val notSendable = (staged - parked).size + (heldOverKept - staged - parked).size
         // Saves kept to be finished (a lock cut them short): part of the copy, and of the attempt, each one more change of
         // the pass (its files first, then its item), sealed now while the account is open.
         val kept = if (v != null) v.content.keptChangesForAttempt() else null
@@ -1057,6 +1073,15 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
     /** The change ids of the puts in [pending] made over a row that carries the conflict flag in [cache]. */
     private fun flaggedPuts(cache: VaultCache, pending: List<io.silencelen.andvari.core.model.Mutation>): Set<String> =
         pending.filter { it.op == MutationOp.PUT && ItemEngine.overFlaggedRow(cache, it.itemId, it.vaultId, it.baseItemRev) }.mapTo(HashSet()) { it.mutationId }
+
+    /**
+     * The change ids of the puts in [pending] made over one of [kept], the replaced flagged rows of a copy read with no
+     * engine over it: a put of the row's item into its vault from its revision. Nothing can be opened then, so such a put
+     * cannot be told from a clear the sync queued on its own, and the attempt holds it.
+     */
+    private fun madeOverKept(pending: List<io.silencelen.andvari.core.model.Mutation>, kept: List<io.silencelen.andvari.core.model.WireItem>): Set<String> =
+        pending.filter { m -> m.op == MutationOp.PUT && kept.any { it.itemId == m.itemId && it.vaultId == m.vaultId && it.rev == m.baseItemRev } }
+            .mapTo(HashSet()) { it.mutationId }
 
     /**
      * The wipe of a counted copy: the vault over it closes (it is composed again in memory, empty, while the account is

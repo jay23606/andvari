@@ -225,15 +225,16 @@ jobs:
           # Tests/N*Tests.swift, each named as its file. The T classes drive the old screens, whose client cannot
           # sign in to this server, so they stay in the tree and run only when a run names them.
           # Each class runs in the part app-ios/uitest/parts.txt gives it; a class the file does not name runs in
-          # part 3. The file's lines are read first: a line that is not a part and a class with a file of the new
-          # screens stops the job, as does a part that would run no class.
+          # part 3, and one it gives part 0 runs in none of the three (the pictures job runs it, over the demo vault).
+          # The file's lines are read first: a line that is not a part and a class with a file of the new screens
+          # stops the job, as does a part that would run no class.
           if [ "${#only[@]}" -eq 0 ]; then
             parts=app-ios/uitest/parts.txt
             named=" "
             while IFS= read -r line || [ -n "$line" ]; do
               case "$line" in ''|'#'*) continue ;; esac
-              if ! printf '%s\n' "$line" | grep -Eq '^[123] N[A-Za-z0-9_]*Tests$'; then
-                echo "::error::$parts: not a part (1, 2 or 3) and a class: $line"; exit 2
+              if ! printf '%s\n' "$line" | grep -Eq '^[0123] N[A-Za-z0-9_]*Tests$'; then
+                echo "::error::$parts: not a part (0, 1, 2 or 3) and a class: $line"; exit 2
               fi
               class="${line#? }"
               if [ ! -f "app-ios/AndvariUITests/Tests/$class.swift" ]; then
@@ -440,16 +441,17 @@ jobs:
   # The app's pictures for its product page: the new screens drawn over the made-up demo vault (DemoPicturesTests), on
   # a large phone, dark, with the status bar at 9:41. A Debug build that links the debug Kotlin framework, whose bridge
   # hands out the demo; no server, no test site and no cache of any kind. The pages shown as sheets (SheetPagesTests)
-  # need the same build over the same demo vault, so they run here on every push, with a time limit that fits their ten
-  # tests. The pictures outlast that: they run only in a manual run that names DemoPicturesTests alone. A red run of
-  # this job never turns the run red, and its pictures and logs are kept either way. A manual run that names other tests
-  # skips it.
+  # and each class app-ios/uitest/parts.txt gives part 0 need the same build over the same demo vault, so they run here
+  # on every push. The time limit fits them: about 20 minutes to build, 5 for each of their 11 tests (each test's own
+  # cap), and 5 to spare. The pictures outlast that: they run only in a manual run that names DemoPicturesTests alone.
+  # A red run of this job never turns the run red, and its pictures and logs are kept either way. A manual run that
+  # names other tests skips it.
   pictures:
     name: Pictures of the app over the demo vault
     if: ${{ !inputs.only || inputs.only == 'DemoPicturesTests' }}
     runs-on: macos-26
     continue-on-error: true
-    timeout-minutes: ${{ inputs.only == 'DemoPicturesTests' && 180 || 75 }}
+    timeout-minutes: ${{ inputs.only == 'DemoPicturesTests' && 180 || 80 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -508,13 +510,22 @@ jobs:
         if: ${{ !inputs.only }}
         run: |
           set +e
+          # The pages shown as sheets, then each class app-ios/uitest/parts.txt gives part 0: the three parts leave
+          # those out, since each is drawn over the demo vault. The parts check every line of the file.
+          only=(-only-testing:AndvariUITests/SheetPagesTests)
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+              "0 N"*Tests) only+=("-only-testing:AndvariUITests/${line#0 }") ;;
+            esac
+          done < app-ios/uitest/parts.txt
+          echo "Running only: ${only[*]}"
           # As below, with a time cap that fits one page shown as a sheet.
           env TEST_RUNNER_UITEST_OUT_DIR="$PWD/out" \
             xcodebuild test-without-building -project app-ios/Andvari.xcodeproj -scheme AndvariUITests \
               -destination "id=$UITEST_UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
               -parallel-testing-enabled NO \
               -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
-              -only-testing:AndvariUITests/SheetPagesTests \
+              "${only[@]}" \
               > out/xcodebuild-sheets.log 2>&1
           status=$?
           grep -E "^Test Case .* (passed|failed|skipped)|error:" out/xcodebuild-sheets.log | head -200

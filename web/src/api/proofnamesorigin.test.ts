@@ -233,7 +233,20 @@ function proofRoutesOf(fns: readonly Fn[], signers: readonly string[]): string[]
   return [...inSet].filter((f) => f.open).map((f) => f.key).sort();
 }
 
-const webFunctions = (): Fn[] => mainSources().flatMap((rel) => functionsIn(rel, readFileSync(join(SRC, rel), "utf8")));
+/**
+ * Every main source's functions, read and parsed once and shared by the cases that walk them: the cases only read the
+ * list, and the sources do not change during a run. The parse is synchronous and covers all of src/, so it is the slow
+ * part of these cases.
+ */
+let walked: Fn[] | undefined;
+const webFunctions = (): Fn[] => (walked ??= mainSources().flatMap((rel) => functionsIn(rel, readFileSync(join(SRC, rel), "utf8"))));
+
+/**
+ * The time limit of a case that walks every main source (webFunctions). The parse never yields; it takes a few seconds
+ * alone, and in a whole web run on a busy machine 31 s and 23 s were seen, past the default 30 s. The limit is set well
+ * above that, and it still ends a run that hangs.
+ */
+const SOURCE_WALK_LIMIT_MS = 300_000;
 
 // ------------------------------------------------------------------ the drivers: one call of each proof route
 
@@ -285,14 +298,14 @@ describe("the walk finds every proof route of the web app from the functions tha
     const found = proofRoutesOf(webFunctions(), PROOF_SIGNERS);
     expect(found.length, "the walk found the routes (the signers are named in the seam and called in the sources)").toBeGreaterThan(0);
     expect(found).toEqual(Object.keys(DRIVERS).sort());
-  });
+  }, SOURCE_WALK_LIMIT_MS);
 
   it("no main source builds a proof message outside a signer the seam names", () => {
     const outside = webFunctions()
       .filter((f) => !(f.cls === null && PROOF_SIGNERS.includes(f.name)) && (f.bare.has("proofMessage") || f.other.has("proofMessage")))
       .map((f) => f.key);
     expect(outside).toEqual([]);
-  });
+  }, SOURCE_WALK_LIMIT_MS);
 
   it("the walk's own reader, on sample sources: a signer reached through a private helper, a comment, an exported function", () => {
     const sample = [

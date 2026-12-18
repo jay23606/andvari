@@ -56,7 +56,7 @@ describe("H117 — the post-'Wrong password' offer row", () => {
     expect(goTo).toContain('it.doc.type === "login"');
     expect(goTo).toContain("void takeGenerateOffer(itemId, it)");
     // The offer saves the new password through the store's save first; the site step is said only after it.
-    expect(goTo).toContain("await store.save(itemId, doc, [], undefined, it.vaultId)");
+    expect(goTo).toContain("await store.save(itemId, doc, [], undefined, it.vaultId, it.rev)");
     expect(vault).not.toContain("a new password is ready — change it on the site, then press Save to keep it here");
   });
 

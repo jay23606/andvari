@@ -24,27 +24,11 @@
     <meta name="theme-color" content="#f4efe4" media="(prefers-color-scheme: light)" />
     <meta name="description" content="andvari is a free, open-source password manager." />
     <title>andvari</title>
-    <!-- Cut M (v2 #22): pre-hydration shell. Inline <style> is fine under the server CSP
-         (style-src allows 'unsafe-inline'; script-src does NOT — so no inline JS here).
-         These are literal twins of styles.css --bg/--ink-dim/--serif: this file paints
-         frames before the bundle (and its tokens) arrives, so the values are inlined. -->
-    <style>
-      html { background: #14120e; }
-      .boot { display: flex; flex-direction: column; gap: 14px; min-height: 100vh; min-height: 100dvh; align-items: center; justify-content: center; text-align: center; padding: 0 24px; color: #a79c85; font: 15px/1.4 "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; letter-spacing: 0.04em; }
-      /* H76 (audit 2026-09-13): the server now sends no-cache on this document and 404s a missing
-         hashed asset, so the strand this line answers is rare — but it is not impossible (a proxy,
-         an offline-ish cache, a genuinely slow first paint), and when it happens there is no bundle
-         running to say anything at all: the tab simply sits on "unsealing…" and the reader's first
-         hypothesis is that their vault is broken. One reload fixes every version of it, so say so.
-         CSS-only on purpose — the CSP bars inline JS (script-src 'self'), and a delayed reveal
-         needs no script. Hidden until it is true: 8 s is well past a cold parse of the bundle. */
-      .boot-stuck { max-width: 34em; font-size: 13px; opacity: 0; visibility: hidden; animation: boot-stuck 0s linear 8s forwards; }
-      @keyframes boot-stuck { to { opacity: 1; visibility: visible; } }
-      @media (prefers-color-scheme: light) {
-        html { background: #f4efe4; }
-        .boot { color: #6b6047; }
-      }
-    </style>
+    <!-- Pre-hydration shell. Its first-paint CSS is a same-origin file in /public, linked
+         here, because the server CSP's style-src is 'self' with no 'unsafe-inline': the
+         browser would not apply an inline style block or style attribute on this page.
+         script-src has no 'unsafe-inline' either, so no inline JS here. -->
+    <link rel="stylesheet" href="/boot-shell.css" />
     <!-- Forced-theme cold-load FOUC fix: a same-origin, classic (render-blocking) script that
          stamps <html data-theme> from the persisted preference BEFORE first paint. Inline JS is
          barred by the CSP (script-src 'self', not 'unsafe-inline'), so it lives in /public and is

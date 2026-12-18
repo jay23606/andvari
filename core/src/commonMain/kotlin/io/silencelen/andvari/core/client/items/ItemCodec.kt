@@ -264,5 +264,14 @@ class ItemCodec(private val crypto: CryptoProvider) {
             val rest = doc.extras - LOG_HEAD
             return doc.copy(extras = if (head == null) rest else rest + (LOG_HEAD to buildJsonObject { put("seq", head.seq); put("hash", head.hash) }))
         }
+
+        /**
+         * Whether two opened documents ([open], which takes the item counter out) hold the same content apart from the
+         * seal, the item counter and a shared vault's log head ([LOG_HEAD]); nothing else is left out, the name included.
+         * How both engines tell a sync's own clean-up of an item (a flag's clear writes the item's document again) from
+         * a real change: a delete beaten by such a write is sent again, and a clear that displaced another clear makes no
+         * copy of it.
+         */
+        fun sameContent(a: ItemDoc, b: ItemDoc): Boolean = stamped(a, null) == stamped(b, null)
     }
 }

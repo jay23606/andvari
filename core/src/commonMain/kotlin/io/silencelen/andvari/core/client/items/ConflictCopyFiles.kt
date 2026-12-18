@@ -136,12 +136,12 @@ object ConflictCopyFiles {
     fun putChangeId(crypto: CryptoProvider, job: Job): String = job.changeId ?: changeIdFor(crypto, job.putId)
 
     /**
-     * The id of the copy of the newer version of [itemId] held when the flagged row at [rev] became the item
-     * ([VaultCache.itemCopySource]): the one its job keeps ([VaultCache.heldCopyId]), else the id the item and that rev
-     * give (`ConflictCopy.id`). Read without a key.
+     * The id of the copy of the newer version of [itemId] held when the flagged row at [rev] became the item, the source
+     * kept under [key] ([VaultCache.itemCopySourcesKept]): the one its job keeps beside it ([VaultCache.heldCopyId]), else
+     * the id the item and that rev give (`ConflictCopy.id`). Read without a key.
      */
-    fun heldCopyId(cache: VaultCache, crypto: CryptoProvider, itemId: String, rev: Long): String =
-        cache.heldCopyId(itemId, rev) ?: ConflictCopy.id(crypto, itemId, rev)
+    fun heldCopyId(cache: VaultCache, crypto: CryptoProvider, key: String, itemId: String, rev: Long): String =
+        cache.heldCopyId(key, rev) ?: ConflictCopy.id(crypto, itemId, rev)
 
     /**
      * The held version a held-newer copy's records are bound to ([VaultCache.heldCopyLanding],
@@ -156,12 +156,12 @@ object ConflictCopyFiles {
     fun heldVersion(crypto: CryptoProvider, blob: String?): String = Bytes.toHexLower(crypto.sha256((blob ?: "").encodeToByteArray()))
 
     /**
-     * Whether the copy of the held version [itemId] keeps as its source at [rev], sealed as [blob], is settled as [cache]
-     * shows it, read without a key: a landing or a given-up mark kept under the id its copy takes ([heldCopyId]) and bound
-     * to that very version ([heldVersion]). A record bound to another version, or to none, settles nothing.
+     * Whether the copy of the held version [itemId] keeps as a source under [key] at [rev], sealed as [blob], is settled as
+     * [cache] shows it, read without a key: a landing or a given-up mark kept under the id its copy takes ([heldCopyId])
+     * and bound to that very version ([heldVersion]). A record bound to another version, or to none, settles nothing.
      */
-    fun heldSettled(cache: VaultCache, crypto: CryptoProvider, itemId: String, rev: Long, blob: String?): Boolean {
-        val copyId = heldCopyId(cache, crypto, itemId, rev)
+    fun heldSettled(cache: VaultCache, crypto: CryptoProvider, key: String, itemId: String, rev: Long, blob: String?): Boolean {
+        val copyId = heldCopyId(cache, crypto, key, itemId, rev)
         val version = heldVersion(crypto, blob)
         return cache.heldCopyLanding(copyId, version) != null || cache.heldCopyGivenUpFor(copyId, version)
     }

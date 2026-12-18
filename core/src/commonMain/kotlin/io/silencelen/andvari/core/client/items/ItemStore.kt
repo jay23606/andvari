@@ -68,18 +68,37 @@ internal class ItemStore(val cache: VaultCache) {
     fun dropKeptDeleted(itemId: String) = cache.setItemKeptDeleted(itemId, null)
     fun keptDeletedRows(): List<SyncItem> = cache.itemsKeptDeleted().map { it.wire() }
 
-    /** The held version a conflict copy of [itemId] is made from ([VaultCache.itemCopySource]). */
+    /** The first held version a conflict copy of [itemId] is made from, in kept order ([VaultCache.itemCopySource]). */
     fun copySource(itemId: String): SyncItem? = cache.itemCopySource(itemId)?.wire()
+
+    /** Every source of [itemId] dropped, every version ([VaultCache.setItemCopySource]); [row], where given, is then its one source. */
     fun setCopySource(itemId: String, row: SyncItem?) = cache.setItemCopySource(itemId, row?.cached())
 
-    /** [row], bound as [version], kept as [itemId]'s new copy source; the item's records of other versions go with that ([VaultCache.setNewItemCopySource]). */
-    fun setNewCopySource(itemId: String, row: SyncItem, version: String) = cache.setNewItemCopySource(itemId, row.cached(), version)
+    /**
+     * [row] kept as a copy source of its own under its mark id [markId], beside the item's other sources; the item's
+     * records of versions not in [keep] go with that ([VaultCache.setNewItemCopySource]).
+     */
+    fun setNewCopySource(itemId: String, markId: String, row: SyncItem, keep: Set<String>) = cache.setNewItemCopySource(itemId, markId, row.cached(), keep)
     fun copySources(): List<SyncItem> = cache.itemCopySources().map { it.wire() }
+
+    /** A conflict copy source as kept ([VaultCache.itemCopySourcesKept]): [row] under [key]. */
+    class KeptSource(val key: String, val row: SyncItem)
+
+    /** Every conflict copy source kept, with its key, in kept order ([VaultCache.itemCopySourcesKept]). */
+    fun keptCopySources(): List<KeptSource> = cache.itemCopySourcesKept().map { KeptSource(it.key, it.row.wire()) }
 
     /** The row of [itemId] served while it could not be judged, waiting for its vault to read ([VaultCache.itemUnjudged]). */
     fun unjudged(itemId: String): SyncItem? = cache.itemUnjudged(itemId)?.wire()
     fun setUnjudged(itemId: String, row: SyncItem?) = cache.setItemUnjudged(itemId, row?.cached())
     fun unjudgedRows(): List<SyncItem> = cache.itemsUnjudged().map { it.wire() }
+
+    /**
+     * The flagged rows a pull replaced while their vault did not read ([VaultCache.itemsReplacedFlagged]): each kept under
+     * its own revision, beside the item's other rows, and dropped on its own.
+     */
+    fun setReplacedFlagged(itemId: String, row: SyncItem) = cache.setItemReplacedFlagged(itemId, row.cached())
+    fun dropReplacedFlagged(itemId: String, rev: Long) = cache.dropItemReplacedFlagged(itemId, rev)
+    fun replacedFlaggedRows(): List<SyncItem> = cache.itemsReplacedFlagged().map { it.wire() }
 
     fun upsertGrant(grant: SyncGrant) = cache.upsertGrant(grant.cached())
     fun grants(): List<SyncGrant> = cache.grants().map { it.wire() }
@@ -235,6 +254,20 @@ internal class ItemStore(val cache: VaultCache) {
 
     fun getHeld(vaultId: String): HeldVault? = cache.getHeld(vaultId)?.wire()
     fun heldVaults(): List<HeldVault> = cache.heldVaults().map { it.wire() }
+
+    /**
+     * Take [mutationIds] out of the parked list of [vaultId]'s held record ([VaultCache.dropParked]), a record
+     * [heldVaults] does not show included (the held store's snapshot of a vault kept in place, taken away).
+     */
+    fun dropParked(vaultId: String, mutationIds: Set<String>) = cache.dropParked(vaultId, mutationIds)
+
+    /**
+     * Take [itemId] out of the items of [vaultId]'s held record kept in place ([VaultCache.dropInPlaceItem]): the held
+     * store's snapshot of a vault kept in place, taken away, which [heldVaults] does not show. The pull calls it for each
+     * deletion it is served, so that snapshot never brings the deleted item's row back after a process end. A person's
+     * parked put of the item stays parked, and goes as on the live road once the vault is put back.
+     */
+    fun dropInPlaceItem(vaultId: String, itemId: String) = cache.dropInPlaceItem(vaultId, itemId)
 
     /**
      * [vaultId]'s held copy keeps, of its parked changes, only those named in [mutationIds], and none of its items (they
@@ -402,6 +435,16 @@ internal class ItemStore(val cache: VaultCache) {
     /** The ids of every save's upload whose body is kept. */
     fun uploadBodyIds(): List<String> = cache.clientStates(UPLOAD_BODY_PREFIX).map { it.first.removePrefix(UPLOAD_BODY_PREFIX) }
 
+    /**
+     * The marked revision of [itemId] this device saw at its last sync, where the flagged row's document was the version
+     * it displaced (a second clear's flag); null when none is kept. A revision only: nothing of the item's content.
+     */
+    fun markSeen(itemId: String): Long? = cache.clientState(MARK_SEEN_PREFIX + itemId)?.toLongOrNull()
+    fun setMarkSeen(itemId: String, rev: Long?) = cache.setClientState(MARK_SEEN_PREFIX + itemId, rev?.toString())
+
+    /** The items whose marked revision [markSeen] keeps. */
+    fun markSeenIds(): List<String> = cache.clientStates(MARK_SEEN_PREFIX).map { it.first.removePrefix(MARK_SEEN_PREFIX) }
+
     internal companion object {
         /**
          * A conflict-copy job: `item.ccjob.<copyId>@<owner>`, the owner account in the clear beside the seal (a record
@@ -429,6 +472,9 @@ internal class ItemStore(val cache: VaultCache) {
 
         /** A kept body of a save's own upload, until the put naming it is answered: `item.upbody.<attachmentId>`. */
         const val UPLOAD_BODY_PREFIX = "item.upbody."
+
+        /** The marked revision an item's flag was seen at, at the last sync ([markSeen]): `item.markseen.<itemId>`. */
+        const val MARK_SEEN_PREFIX = "item.markseen."
 
         const val RESTORED_STOP = "restore.stopped"
         const val KEPT_REFUSED = "queue.kept-refused"
