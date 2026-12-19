@@ -1,0 +1,152 @@
+# The Kotlin half of scripts/verify.sh, run on GitHub's hosted Linux runners: the shared core's JVM tests, the
+# server's tests and the command-line tools' tests, each as a job of its own so the three run side by side.
+#
+# It runs on pushes and pull requests to main and public-next. The main branch's rules require these checks; that is
+# set in the repository's rules, not in this file. On public-next they are informational: a red run there is read and
+# mended like any unsteady test. scripts/verify.sh stays the release gate, and the Android and desktop suites still
+# run only there.
+#
+# The tasks are the ones scripts/verify.sh runs for these modules, unchanged, so a run here and a local run of the
+# gate test the same thing. Keep the two in step when either moves.
+#
+# Nothing stored is handed to these jobs, and there is no cache: each run starts from a fresh runner and downloads the
+# Gradle distribution and the dependencies the build pins (the wrapper's checksum and the Bouncy Castle jar's SHA-256
+# are both checked). Pull requests run as plain pull_request events, in the context of their own head.
+name: Kotlin
+
+on:
+  push:
+    branches: [main, public-next]
+  pull_request:
+    branches: [main, public-next]
+
+# Least privilege: these jobs read the tree and report a check, and no job asks for more.
+permissions:
+  contents: read
+
+concurrency:
+  group: kotlin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: "core: JVM tests"
+    runs-on: ubuntu-latest
+    # About 40 minutes of tests in one test process (the sum of the suites' own times in a recent local run), one class
+    # of them about 10 minutes alone, plus the compile and the downloads.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # The same check gradle-wrapper-validation.yml makes, here before this job runs the wrapper.
+      - name: Gradle wrapper validation
+        uses: gradle/actions/wrapper-validation@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+
+      # The toolchain every module pins (jvmToolchain(17)).
+      - name: Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # :core has an Android target, so Gradle needs an Android SDK to configure the build at all, the JVM suites
+      # included (CONTRIBUTING.md). The hosted image ships one and names it in ANDROID_HOME.
+      - name: Android SDK
+        run: |
+          [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ] || { echo "no Android SDK on this runner (ANDROID_HOME)" >&2; exit 1; }
+          ls "$ANDROID_HOME/platforms"
+
+      # :core:compileCommonMainKotlinMetadata compiles the shared code as the iPhone targets see it: a JVM-only call
+      # in common code passes every JVM suite and breaks only the iPhone build.
+      - name: Tests
+        run: ./gradlew --no-daemon --console=plain --stacktrace :core:compileCommonMainKotlinMetadata :core:jvmTest
+
+      - name: Keep the test report
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: core-jvm-tests
+          path: core/build/reports/tests
+          if-no-files-found: ignore
+          retention-days: 7
+
+  server:
+    name: "server: tests"
+    runs-on: ubuntu-latest
+    # About 10-12 minutes of tests in one test process, plus compiling the core and the server.
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Gradle wrapper validation
+        uses: gradle/actions/wrapper-validation@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+
+      - name: Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        run: |
+          [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ] || { echo "no Android SDK on this runner (ANDROID_HOME)" >&2; exit 1; }
+          ls "$ANDROID_HOME/platforms"
+
+      - name: Tests
+        run: ./gradlew --no-daemon --console=plain --stacktrace :server:test
+
+      - name: Keep the test report
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: server-tests
+          path: server/build/reports/tests
+          if-no-files-found: ignore
+          retention-days: 7
+
+  cli:
+    name: "cli: tests"
+    runs-on: ubuntu-latest
+    # About 25 minutes of tests for andvari-cli in one test process (the journeys start a server per test class and
+    # derive keys at the production parameters), seconds for recovery-cli and backup-cli, plus the compile.
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Gradle wrapper validation
+        uses: gradle/actions/wrapper-validation@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+
+      - name: Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        run: |
+          [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ] || { echo "no Android SDK on this runner (ANDROID_HOME)" >&2; exit 1; }
+          ls "$ANDROID_HOME/platforms"
+
+      - name: Tests
+        run: ./gradlew --no-daemon --console=plain --stacktrace :tools:andvari-cli:test :tools:recovery-cli:test :tools:backup-cli:test
+
+      - name: Keep the test reports
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cli-tests
+          path: |
+            tools/andvari-cli/build/reports/tests
+            tools/recovery-cli/build/reports/tests
+            tools/backup-cli/build/reports/tests
+          if-no-files-found: ignore
+          retention-days: 7

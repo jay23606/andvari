@@ -35,11 +35,11 @@ jobs:
     # and CodeQL cannot extract Kotlin without a build: `build-mode: none` yields an EMPTY database,
     # so the old java-kotlin leg analyzed NOTHING while still painting a green check — a false-green
     # over an empty DB (audit G18, docs/design/2026-08-30-full-surface-audit.md). The owner RETIRED
-    # that leg (removed from the matrix above) rather than pay for a real one: making it real needs
-    # `build-mode: autobuild` (or `manual` with `./gradlew … assemble`) on a self-hosted / larger
-    # runner, because the full Gradle build needs ~8-12 GB and won't fit a GitHub-hosted runner. Net
-    # effect today: the server and crypto core have NO static analysis; only the JS/TS surface
-    # (web + extension) is scanned.
+    # that leg (removed from the matrix above) rather than build a real one: making it real needs
+    # `build-mode: autobuild` (or `manual` with `./gradlew … assemble`), a real Gradle build in the
+    # job. kotlin.yml runs the JVM modules' tests on hosted runners, but not the full build with
+    # Android and desktop. Net effect today: the server and crypto core have NO static analysis;
+    # only the JS/TS surface (web + extension) is scanned.
     #
     # EMPTINESS TRIPWIRE: so this can never silently recur, the first step below runs
     # scripts/ci/codeql-kotlin-tripwire.sh, which FAILS the run if ANY workflow in .github/workflows/

@@ -1,19 +1,23 @@
-# Validates the checked-in gradle-wrapper.jar against Gradle's published checksums —
-# the standard mitigation for a committed binary (Scorecard Binary-Artifacts): a
-# tampered wrapper jar fails this on every push/PR that could carry one.
+# Validates the checked-in gradle-wrapper.jar against Gradle's published checksums.
+# This is the standard guard for a committed binary (Scorecard Binary-Artifacts): a
+# tampered wrapper jar fails this check.
+#
+# The main branch's rules require the check named "gradle-wrapper", the job below. A
+# pull request to main or public-next runs it whatever the pull request touches, so
+# that check always reports; it takes only seconds.
 name: Gradle wrapper validation
 
 on:
+  # A push result is not the required check, so pushes keep the path filter: they
+  # run only when the wrapper itself changes.
   push:
     branches: [main]
     paths: ["gradle/wrapper/**"]
+  # No path filter here: every pull request to these branches runs it.
   pull_request:
-    paths: ["gradle/wrapper/**"]
-  # Manual trigger. The path filters above mean this only fires when the wrapper
-  # actually changes, which is correct but left the control unexercised from its
-  # introduction until 2026-08-13 — long enough for its action pin to rot to a
-  # SHA that existed in no repository, undetected. Being able to run it on demand
-  # is what makes the pin verifiable without faking a wrapper change.
+    branches: [main, public-next]
+  # Manual trigger: run it on demand on any branch, for example to check a new
+  # action pin before a pull request carries it.
   workflow_dispatch:
 
 permissions:
@@ -21,6 +25,7 @@ permissions:
 
 jobs:
   validate:
+    name: gradle-wrapper
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

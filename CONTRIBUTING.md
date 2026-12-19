@@ -32,13 +32,14 @@ the tools its header lists (`dpkg-deb`, `unzip`, `python3` and others).
 
 **What runs when you open a PR, and what does not** (the full record is docs/ROADMAP.md's
 "CI posture" section). `.github/workflows/verify-js.yml` runs the two JS/TS suites plus both
-typecheck legs — web and extension — on every pull request. **The Kotlin half of the gate is not
-run in CI at all**: `:core`, `:server`, `:app-desktop`, `:app-android` and `tools/` want ~8-12 GB
-and do not fit a GitHub-hosted runner. So a green check on a PR touching `server/`,
-`app-android/`, `app-desktop/` or `tools/` proves the JS half only, and one touching `core/` or
-`app-ios/` adds only the iPhone build and `:core`'s iPhone-simulator tests
-(`.github/workflows/ios-core.yml`); such a PR still needs a local `scripts/verify.sh` before
-merge, and nothing enforces that but the release gate.
+typecheck legs — web and extension — on every pull request. **Part of the Kotlin half runs in CI**:
+`.github/workflows/kotlin.yml` runs `:core`'s JVM tests, `:server`'s tests and the `andvari-cli`,
+`recovery-cli` and `backup-cli` tests on pushes and pull requests to `main` and `public-next`. The
+`main` branch's rules require them; on `public-next` they are informational. `:app-desktop`,
+`:app-android` and the other `tools/` modules do not run there. A PR touching `core/` or
+`app-ios/` also gets the iPhone build and `:core`'s iPhone-simulator tests
+(`.github/workflows/ios-core.yml`). A PR touching any Kotlin module still needs a local
+`scripts/verify.sh` before merge, and nothing enforces that but the release gate.
 
 `scripts/verify.sh` is the gate every release goes through. Among its steps, in order:
 

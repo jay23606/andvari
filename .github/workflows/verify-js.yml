@@ -6,12 +6,12 @@
 # @noble/hashes or esbuild bump that broke a byte-locked spec/test-vectors case went green in the PR
 # UI and was discovered by the next human to run the gate locally, i.e. after merge.
 #
-# WHAT IS DELIBERATELY NOT HERE: the Kotlin legs (:core, :server, :app-desktop, :app-android, the
-# tools/ CLIs). The full Gradle build needs ~8-12 GB and does not fit a GitHub-hosted runner — the
-# same constraint that keeps CodeQL's Kotlin leg retired (see codeql.yml's NOTE and ROADMAP lane 6).
-# So Kotlin stays a LOCAL gate: scripts/verify.sh on the build host, before the tag. That is a
-# recorded decision, not an omission — docs/ROADMAP.md "CI posture" carries the reason, and it is
-# the reason a green check here is NOT sufficient to merge a change that touches core/ or server/.
+# WHAT IS NOT HERE: the Kotlin legs. kotlin.yml runs :core's JVM tests, :server's tests and the
+# command-line tools' tests on hosted runners, for pushes and pull requests to main and public-next;
+# the main branch's rules require them, and on public-next they are informational. :app-desktop,
+# :app-android and the other tools/ modules run only in scripts/verify.sh, before the tag
+# (docs/ROADMAP.md "CI posture"). So a green check here is NOT sufficient to merge a change that
+# touches core/ or server/.
 #
 # The two suites here are byte-locked against the SAME spec/test-vectors the Kotlin ones consume,
 # so a vector-visible crypto regression from a dependency bump does fail this workflow.
@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   web:
-    name: web — vitest + tsc
+    name: "web: tests"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -73,7 +73,7 @@ jobs:
         run: npx vitest run
 
   extension:
-    name: extension — node --test + tsc
+    name: "extension: tests"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
