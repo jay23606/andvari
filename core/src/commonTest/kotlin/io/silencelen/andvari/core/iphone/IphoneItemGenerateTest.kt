@@ -24,8 +24,9 @@ import kotlin.test.assertTrue
 
 /**
  * The Generate press under a login's password in the iPhone's two item editors: over an empty field it puts the engine's
- * standard password into the field once; over a typed text it first asks, keeping only a salted mark of that text, and
- * replaces only when the same text is handed back; the generated text is held from the press until the field's next ask.
+ * standard password into the field once, except that a login's kept stored password asks first over the empty field;
+ * over a typed text it first asks, keeping only a salted mark of that text, and replaces only when the same text is
+ * handed back; the generated text is held from the press until the field's next ask.
  */
 class IphoneItemGenerateTest {
     /** The fake, its content answering every generator call with [answer] and holding saves unanswered while [holding]. */
@@ -134,6 +135,13 @@ class IphoneItemGenerateTest {
         fun startTap(): IphoneStartTap = assertNotNull(input().start, "the bed: the password has a start")
         fun press(): IphoneRow.Press = b.press("$id.generate")
         fun gen(typed: String) = press().tap.press(mapOf(field to typed))
+
+        /** Generate over the empty field until a password is made: a login's kept stored password is asked first. */
+        fun genEmpty() {
+            gen("")
+            if (existing) gen("")
+        }
+
         fun label(): IphonePlaceholder = assertIs<IphoneText.Ph>(press().label).placeholder
         fun noted(): Boolean = b.ids().any { it == "$id.generate.note" }
 
@@ -243,7 +251,7 @@ class IphoneItemGenerateTest {
             val b = Bed()
             val e = b.editor(existing)
             val before = e.reset()
-            e.gen("")
+            e.genEmpty()
             assertEquals(listOf(GeneratorSettings.standard), b.api.asked, "$existing: the standard settings, once")
             assertEquals(before + 1, e.reset(), "$existing: the field is reset")
             assertEquals(IphonePlaceholder.ITEM_GENERATE, e.label(), "$existing: the label stays")
@@ -308,9 +316,9 @@ class IphoneItemGenerateTest {
             assertEquals(r + 2, e.reset())
             assertEquals(MADE, e.startTap().start())
 
-            // Emptied after the question: generated at once.
+            // Emptied after the question: a kept stored password asks over the empty text first; the next press generates.
             e.gen(TYPED)
-            e.gen("")
+            e.genEmpty()
             assertEquals(3, b.api.asked.size, "$existing: the empty text: generated")
             assertEquals(r + 3, e.reset())
             assertNull(e.ask())
@@ -345,7 +353,7 @@ class IphoneItemGenerateTest {
             assertNull(e.cell().text, "$existing: gone after its ask")
 
             // Gone at a Save's press, never handed out later.
-            e.gen("")
+            e.genEmpty()
             val cell = e.cell()
             b.api.holding = true
             e.save(TYPED)
@@ -358,7 +366,7 @@ class IphoneItemGenerateTest {
             // Gone at the leaving's yes.
             val b = Bed()
             val e = b.editor(existing)
-            e.gen("")
+            e.genEmpty()
             val cell = e.cell()
             val tap = e.startTap()
             e.leave()
@@ -366,7 +374,7 @@ class IphoneItemGenerateTest {
             assertNull(tap.start(), "$existing: not handed out after the leaving")
             // Gone at a lock.
             val k = b.editor(existing)
-            k.gen("")
+            k.genEmpty()
             val kept = k.cell()
             val kTap = k.startTap()
             b.lock()
@@ -382,7 +390,7 @@ class IphoneItemGenerateTest {
         for (existing in BOTH) {
             val b = Bed()
             val e = b.editor(existing)
-            e.gen("")
+            e.genEmpty()
             assertEquals(1, b.api.asked.size, "$existing: the bed: one password made")
             // A fast second tap hands the field's old text before the field asked its start.
             e.gen(TYPED)
@@ -399,6 +407,45 @@ class IphoneItemGenerateTest {
         }
     }
 
+    /**
+     * Attack: a stored password replaced at the first press over the kept, empty field; the question not shown or not
+     * noted; a login with no stored password asked first too.
+     */
+    @Test
+    fun storedPasswordIsAskedBeforeItIsReplaced() {
+        val b = Bed()
+        val e = b.editor(true)
+        val r = e.reset()
+        e.gen("")
+        assertTrue(b.api.asked.isEmpty(), "the first press over the kept password generates nothing")
+        assertEquals(STORED, b.stored(), "the first press leaves the stored password")
+        assertEquals(r, e.reset(), "the first press changes nothing in the field")
+        assertNotNull(e.ask(), "the question stands")
+        assertEquals(IphonePlaceholder.ITEM_GENERATE_REPLACE, e.label(), "the question is shown")
+        assertTrue(e.noted(), "the question's note is shown")
+        assertNull(e.cell().text, "nothing held")
+        e.gen("")
+        assertEquals(1, b.api.asked.size, "the second press replaces it")
+        assertEquals(r + 1, e.reset(), "the field is reset")
+        assertEquals(IphonePlaceholder.ITEM_GENERATE, e.label(), "the label is back")
+        assertFalse(e.noted(), "the note is gone")
+        assertEquals(MADE, e.startTap().start(), "the start answers the generated text")
+        e.save(MADE)
+        assertEquals(MADE, b.stored(), "the Save stores it")
+
+        // A login with no stored password keeps filling at the first press.
+        val f = b.fake()
+        val bare = f.seed(b.v, ItemDoc(type = "login", name = "Bare", login = LoginData("g7-bare", "", emptyList())))
+        b.seen()
+        b.open(bare)
+        val n = b.edit(bare)
+        val k = Ed(b, true, n)
+        k.gen("")
+        assertEquals(2, b.api.asked.size, "no stored password: made at the first press")
+        assertEquals(MADE, k.startTap().start())
+        b.crashes.none()
+    }
+
     // ---- 5. faults and wrong editors ----
 
     /** Attack: an empty answer put in the field or held, the fault unsaid, a press or a start of one editor acting in another. */
@@ -409,7 +456,7 @@ class IphoneItemGenerateTest {
             val e = b.editor(existing)
             val r = e.reset()
             b.api.answer = ""
-            e.gen("")
+            e.genEmpty()
             assertEquals(1, b.api.asked.size, "$existing: called")
             assertEquals(r, e.reset(), "$existing: no reset")
             assertNull(e.cell().text, "$existing: nothing held")
@@ -429,7 +476,7 @@ class IphoneItemGenerateTest {
             e.leave()
             val later = b.editor(existing)
             assertNotEquals(e.n, later.n)
-            later.gen("")
+            later.genEmpty()
             assertEquals(MADE, later.cell().text, "$existing: the later editor holds its text")
             assertNull(oldTap.start(), "$existing: the earlier start gets nothing")
             assertEquals(MADE, later.cell().text, "$existing: still held for the later editor")
@@ -455,7 +502,7 @@ class IphoneItemGenerateTest {
         assertEquals(STORED, b.stored(), "never pressed, never handed out: kept")
         val k = b.editor(true)
         b.api.answer = ""
-        k.gen("")
+        k.genEmpty()
         k.save("")
         assertEquals(STORED, b.stored(), "a generate that failed hands nothing out: kept")
         b.api.answer = MADE

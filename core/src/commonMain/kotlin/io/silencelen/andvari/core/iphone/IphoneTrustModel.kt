@@ -1850,9 +1850,11 @@ class IphoneTrustModel(
     /**
      * The Generate press of the editor [number] on the page of [itemId] built in [opening], with the password field's
      * text as handed ([typed]): only while that editor stands there on a login, no save of it runs, and the content is
-     * of that opening. Over an empty field, or over the text its question was asked over, the engine's standard
-     * password is made ([generateFor]); over another text nothing is replaced and the question stands for that text,
-     * marked, never kept. True only where a password was made and held for the field's next ask.
+     * of that opening. Over the text its question was asked over, the engine's standard password is made
+     * ([generateFor]); over another text, or over an empty field while the editor keeps the login's stored password,
+     * nothing is replaced and the question stands for that text, marked, never kept. Over an empty field where no
+     * stored password is kept, the password is made at once. True only where a password was made and held for the
+     * field's next ask.
      */
     internal fun generateInItemEditor(itemId: String, opening: Any, number: Long, typed: String): Boolean {
         val (held, shown) = onShowIn(itemId) ?: return false
@@ -1860,7 +1862,10 @@ class IphoneTrustModel(
         if (held.opening !== opening || editor.number != number || editor.saving) return false
         if (shown.itemDetail(itemId)?.type != "login") return false
         val ask = editor.generateAsk
-        if (typed.isNotEmpty() && (ask == null || !ask.isOver(typed))) {
+        // An empty field of a kept stored password asks too, as a typed text does: its field starts empty, so the empty
+        // text is the one asked over, and the next press over that same empty text replaces the stored password.
+        val keptEmpty = typed.isEmpty() && editorKeeps(itemId, EditField.PASSWORD) && EditField.PASSWORD !in editor.revealed.shown
+        if ((typed.isNotEmpty() || keptEmpty) && (ask == null || !ask.isOver(typed))) {
             // A press that only asks keeps a held text: a fast second tap may hand the old text before the field asked
             // its start, and the held text is still handed out once at that ask.
             if (itemFlow.value === held) itemFlow.value = held.withEditor(editor.withGenerateAsk(GenerateAsk.over(typed)))
